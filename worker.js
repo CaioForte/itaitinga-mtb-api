@@ -4866,6 +4866,16 @@ async function responderAssistentePublico(request, env) {
   }
 }
 
+function adicionarServerTimingDiagnostico(response, etapas) {
+  if (!(response instanceof Response)) return response;
+  const headers = new Headers(response.headers);
+  const metricas = Object.entries(etapas)
+    .map(([nome, duracao]) => `${nome};dur=${Math.max(0, Number(duracao) || 0).toFixed(1)}`)
+    .join(", ");
+  if (metricas) headers.set("Server-Timing", metricas);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 async function verificarTurnstilePublico(request, env) {
   const secret = String(env.TURNSTILE_SECRET_KEY || "").trim();
   if (!secret) {
@@ -5362,20 +5372,37 @@ export default {
 
 
       if (url.pathname === "/public/registration-check" && request.method === "POST") {
+        const tempos = {};
+        let inicio = performance.now();
         const verificacaoTurnstile = await verificarTurnstilePublico(request, env);
-        if (verificacaoTurnstile) return verificacaoTurnstile;
+        tempos.turnstile = performance.now() - inicio;
+        if (verificacaoTurnstile) return adicionarServerTimingDiagnostico(verificacaoTurnstile, tempos);
+        inicio = performance.now();
         const limitePublico = await verificarLimiteApiPublica(request, env, "registration-check", 8, 60000, 300000);
-        if (limitePublico) return limitePublico;
-        return await verificarCadastroCpfPublico(request, env);
+        tempos.rate_limit = performance.now() - inicio;
+        if (limitePublico) return adicionarServerTimingDiagnostico(limitePublico, tempos);
+        inicio = performance.now();
+        const resultado = await verificarCadastroCpfPublico(request, env);
+        tempos.cpf_d1 = performance.now() - inicio;
+        return adicionarServerTimingDiagnostico(resultado, tempos);
       }
 
       if (url.pathname === "/public/registration-lookup" && request.method === "POST") {
+        const tempos = {};
+        let inicio = performance.now();
         const verificacaoTurnstile = await verificarTurnstilePublico(request, env);
-        if (verificacaoTurnstile) return verificacaoTurnstile;
+        tempos.turnstile = performance.now() - inicio;
+        if (verificacaoTurnstile) return adicionarServerTimingDiagnostico(verificacaoTurnstile, tempos);
+        inicio = performance.now();
         const limiteConsulta = await verificarLimiteConsultaCpf(request, env);
-        if (limiteConsulta) return limiteConsulta;
-        return await consultarInscricaoPublica(request, env);
+        tempos.rate_limit = performance.now() - inicio;
+        if (limiteConsulta) return adicionarServerTimingDiagnostico(limiteConsulta, tempos);
+        inicio = performance.now();
+        const resultado = await consultarInscricaoPublica(request, env);
+        tempos.consulta = performance.now() - inicio;
+        return adicionarServerTimingDiagnostico(resultado, tempos);
       }
+
       if (url.pathname === "/public/registration-payment-option" && request.method === "POST") {
         const verificacaoTurnstile = await verificarTurnstilePublico(request, env);
         if (verificacaoTurnstile) return verificacaoTurnstile;
