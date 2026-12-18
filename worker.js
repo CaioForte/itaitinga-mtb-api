@@ -4103,8 +4103,18 @@ async function gerenciarCatalogo(request, env) {
 async function uploadAnexoDespesaViaDrive(env, body) {
   const admin = await validarSessao(body.token, env);
   if (!admin) return resposta({ sucesso:false, mensagem:"Sessão inválida ou expirada." },401);
+  const evento = String(body.evento || "").trim().toUpperCase();
+  const numero = Number(body.numero || 0);
+  if (!evento || evento.length > 100 || !Number.isSafeInteger(numero) || numero < 1) {
+    return resposta({sucesso:false,mensagem:"Despesa inválida."},400);
+  }
+  if (!(await acessoEventoPermitido(admin, evento, env))) {
+    return resposta({sucesso:false,mensagem:"Você não possui acesso a este evento ou ele está inativo."},403);
+  }
+  const despesa = await env.DB.prepare("SELECT expense_number FROM expenses WHERE event_id=? AND expense_number=? LIMIT 1").bind(evento, numero).first();
+  if (!despesa) return resposta({sucesso:false,mensagem:"Despesa não encontrada."},404);
   if (!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET) return resposta({ sucesso:false, mensagem:"Integração segura com Google Drive não configurada no Worker." },500);
-  const payload = { action:"uploadAnexoDespesaWorker", internalSecret:env.GAS_UPLOAD_SECRET, evento:body.evento, numero:body.numero, nome:body.nome, mimeType:body.mimeType, arquivoBase64:body.arquivoBase64 };
+  const payload = { action:"uploadAnexoDespesaWorker", internalSecret:env.GAS_UPLOAD_SECRET, evento, numero:despesa.expense_number, nome:body.nome, mimeType:body.mimeType, arquivoBase64:body.arquivoBase64 };
   try {
     const upstream = await fetch(env.GAS_WEBAPP_URL, { method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"}, body:JSON.stringify(payload), redirect:"follow" });
     const raw = await upstream.text();
