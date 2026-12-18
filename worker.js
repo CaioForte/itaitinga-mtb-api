@@ -5427,11 +5427,19 @@ export default {
       }
 
       if (url.pathname === "/public/registrations" && request.method === "POST") {
+        const tempos = {};
+        let inicio = performance.now();
         const verificacaoTurnstile = await verificarTurnstilePublico(request, env);
-        if (verificacaoTurnstile) return verificacaoTurnstile;
+        tempos.turnstile = performance.now() - inicio;
+        if (verificacaoTurnstile) return adicionarServerTimingDiagnostico(verificacaoTurnstile, tempos);
+        inicio = performance.now();
         const limitePublico = await verificarLimiteApiPublica(request, env, "registrations", 5, 600000, 900000);
-        if (limitePublico) return limitePublico;
-        return await cadastrarInscricaoD1(request, env);
+        tempos.rate_limit = performance.now() - inicio;
+        if (limitePublico) return adicionarServerTimingDiagnostico(limitePublico, tempos);
+        inicio = performance.now();
+        const resultado = await cadastrarInscricaoD1(request, env);
+        tempos.cadastro_checkout = performance.now() - inicio;
+        return adicionarServerTimingDiagnostico(resultado, tempos);
       }
 
       if (url.pathname === "/admin/registrations" && request.method === "POST") {
