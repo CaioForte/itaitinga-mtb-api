@@ -332,33 +332,27 @@ function uploadAnexoDespesa_(body, sessaoValidadaPeloWorker) {
     throw new Error("Arquivo muito grande. O limite é de 5 MB.");
   }
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const sheet = ss.getSheetByName("Despesas");
-
-  if (!sheet) throw new Error("A aba Despesas não existe.");
-
-  const ultimaLinha = sheet.getLastRow();
-  let despesa = null;
-
-  if (ultimaLinha >= 2) {
-    const dados = sheet.getRange(2, 1, ultimaLinha - 1, 13).getValues();
-
-    for (let i = 0; i < dados.length; i++) {
-      if (
-        Number(dados[i][0]) === numero &&
-        String(dados[i][1] || "").trim().toUpperCase() === evento
-      ) {
-        despesa = {
-          numero: dados[i][0],
-          evento: dados[i][1],
-          nome: dados[i][2]
-        };
-        break;
+  // Quando a chamada vem do Worker, o D1 já validou sessão, evento e despesa.
+  // A planilha pode não conter despesas criadas exclusivamente no D1.
+  let despesa = { numero, evento, nome: "Despesa" };
+  if (!sessaoValidadaPeloWorker) {
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Despesas");
+    if (!sheet) throw new Error("A aba Despesas não existe.");
+    const ultimaLinha = sheet.getLastRow();
+    let encontrada = false;
+    if (ultimaLinha >= 2) {
+      const dados = sheet.getRange(2, 1, ultimaLinha - 1, 13).getValues();
+      for (let i = 0; i < dados.length; i++) {
+        if (Number(dados[i][0]) === numero &&
+            String(dados[i][1] || "").trim().toUpperCase() === evento) {
+          despesa.nome = dados[i][2] || "Despesa";
+          encontrada = true;
+          break;
+        }
       }
     }
+    if (!encontrada) throw new Error("Despesa não encontrada.");
   }
-
-  if (!despesa) throw new Error("Despesa não encontrada.");
 
   try {
 
@@ -423,15 +417,8 @@ function listarAnexosDespesaWorker_(body) {
   const evento = String(body.evento || "").trim().toUpperCase();
   const numero = Number(body.numero || 0);
   if (!/^[A-Z0-9_-]{1,100}$/.test(evento) || !Number.isSafeInteger(numero) || numero < 1) throw new Error("Dados da despesa inválidos.");
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Despesas");
-  if (!sheet) throw new Error("A aba Despesas não existe.");
-  const ultimaLinha = sheet.getLastRow();
-  let encontrada = false;
-  if (ultimaLinha >= 2) {
-    const registros = sheet.getRange(2, 1, ultimaLinha - 1, 2).getValues();
-    encontrada = registros.some(linha => Number(linha[0] || 0) === numero && String(linha[1] || "").trim().toUpperCase() === evento);
-  }
-  if (!encontrada) throw new Error("Despesa não encontrada.");
+  // O Worker já validou a despesa no D1. A listagem consulta a pasta
+  // independente da existência de uma linha legada na planilha.
   const nomePasta = "DESPESA-" + String(numero).padStart(3, "0");
   const pasta = obterPastaEventoModuloRegistro_(evento, "DESPESAS", nomePasta, false);
   if (!pasta) return { anexos: [] };
@@ -460,20 +447,7 @@ function obterAnexoDespesaWorker_(body) {
     throw new Error("Dados do anexo da despesa inválidos.");
   }
 
-  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Despesas");
-  if (!sheet) throw new Error("A aba Despesas não existe.");
-
-  const ultimaLinha = sheet.getLastRow();
-  let encontrada = false;
-  if (ultimaLinha >= 2) {
-    const registros = sheet.getRange(2, 1, ultimaLinha - 1, 2).getValues();
-    encontrada = registros.some(linha =>
-      Number(linha[0] || 0) === numero &&
-      String(linha[1] || "").trim().toUpperCase() === evento
-    );
-  }
-  if (!encontrada) throw new Error("Despesa não encontrada na base do Google Apps Script.");
-
+  // O Worker já validou a despesa no D1; aqui validamos o vínculo físico do arquivo.
   const nomePasta = "DESPESA-" + String(numero).padStart(3, "0");
   const pasta = obterPastaEventoModuloRegistro_(evento, "DESPESAS", nomePasta, false);
   if (!pasta) throw new Error("Pasta de anexos da despesa não encontrada.");
