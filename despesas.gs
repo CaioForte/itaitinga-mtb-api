@@ -447,6 +447,54 @@ function listarAnexosDespesaWorker_(body) {
 }
 
 /* =====================================================
+   OBTER ANEXO DA DESPESA PELO WORKER
+   ===================================================== */
+function obterAnexoDespesaWorker_(body) {
+  const evento = String(body.evento || "").trim().toUpperCase();
+  const numero = Number(body.numero || 0);
+  const fileId = String(body.fileId || "").trim();
+
+  if (!/^[A-Z0-9_-]{1,100}$/.test(evento) ||
+      !Number.isSafeInteger(numero) || numero < 1 ||
+      !fileId || fileId.length > 200) {
+    throw new Error("Dados do anexo da despesa inválidos.");
+  }
+
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Despesas");
+  if (!sheet) throw new Error("A aba Despesas não existe.");
+
+  const ultimaLinha = sheet.getLastRow();
+  let encontrada = false;
+  if (ultimaLinha >= 2) {
+    const registros = sheet.getRange(2, 1, ultimaLinha - 1, 2).getValues();
+    encontrada = registros.some(linha =>
+      Number(linha[0] || 0) === numero &&
+      String(linha[1] || "").trim().toUpperCase() === evento
+    );
+  }
+  if (!encontrada) throw new Error("Despesa não encontrada na base do Google Apps Script.");
+
+  const nomePasta = "DESPESA-" + String(numero).padStart(3, "0");
+  const pasta = obterPastaEventoModuloRegistro_(evento, "DESPESAS", nomePasta, false);
+  if (!pasta) throw new Error("Pasta de anexos da despesa não encontrada.");
+
+  // Só entrega arquivos que estejam fisicamente dentro da pasta desta despesa.
+  const arquivo = obterArquivoDaPastaRegistro_(pasta, fileId);
+  if (!arquivo || arquivo.isTrashed()) {
+    throw new Error("Anexo não encontrado na pasta desta despesa.");
+  }
+
+  const blob = arquivo.getBlob();
+  return {
+    fileId: arquivo.getId(),
+    nome: arquivo.getName(),
+    mimeType: arquivo.getMimeType() || blob.getContentType() || "application/octet-stream",
+    tamanho: arquivo.getSize(),
+    base64: Utilities.base64Encode(blob.getBytes())
+  };
+}
+
+/* =====================================================
    LISTAR ANEXOS DA DESPESA
    ===================================================== */
 
