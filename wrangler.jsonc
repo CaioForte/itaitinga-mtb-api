@@ -12,5 +12,11 @@
       "database_name": "itaitinga-mtb-prod",
       "database_id": "dfc882aa-c4d4-4fe2-8df8-eac47f7da8fc"
     }
-  ]
+  ],
+  "vars": {
+    "INFINITEPAY_HANDLE": "itaitingamtbrace",
+    "MTB_PAYMENT_URL": "https://itaitinga-mtb-inscricoes.pages.dev/pagamento.html",
+    "TRAIL_PAYMENT_URL": "https://itaitingatrailrun.pages.dev/pagamento.html",
+    "WORKER_PUBLIC_URL": "https://itaitinga-mtb-api.itaitingamtbrace.workers.dev"
+  }
 }
