@@ -3426,9 +3426,10 @@ async function excluirDespesaD1(env, body) {
       "SELECT COALESCE(SUM(amount_cents),0) AS total FROM expense_payments WHERE expense_id = ?"
     ).bind(atual.id).first();
     const totalPagoCentavos = Number(pagamentos?.total || 0);
-    const statusLegadoPago = String(atual.status || "").trim().toUpperCase() === "PAGO";
+    const statusPagamento = String(atual.status || "").trim().toUpperCase();
+    const statusComPagamento = ["PAGO", "PARCIAL", "PARCIALMENTE PAGO"].includes(statusPagamento);
 
-    if (totalPagoCentavos > 0 || statusLegadoPago) {
+    if (totalPagoCentavos > 0 || statusComPagamento) {
       return resposta({
         sucesso: false,
         mensagem: "Esta despesa possui pagamento registrado e não pode ser excluída."
