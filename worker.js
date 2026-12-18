@@ -1789,12 +1789,15 @@ async function cadastrarInscricaoD1(request, env) {
       }, 400);
     }
 
-    if (categoriaDupla && (!isPublic || atleta.indice === 1) && !atleta.sexo) {
-      return resposta({
-        sucesso: false,
-        mensagem: `Informe o sexo do atleta ${atleta.indice}.`
-      }, 400);
+    if (isPublic && !atleta.sexo) {
+      return resposta({ sucesso: false, mensagem: `Informe o sexo do atleta ${atleta.indice}.` }, 400);
     }
+  }
+
+  if (isPublic && !categoriaDupla) {
+    const composicaoIndividual = normalizarTexto(categoria.composition);
+    if (composicaoIndividual.includes("MASCULINA") && atletas[0].sexo !== "MASCULINO") return resposta({sucesso:false,mensagem:"Esta categoria é exclusiva para atletas do sexo masculino."},400);
+    if (composicaoIndividual.includes("FEMININA") && atletas[0].sexo !== "FEMININO") return resposta({sucesso:false,mensagem:"Esta categoria é exclusiva para atletas do sexo feminino."},400);
   }
 
   if (categoriaDupla) {
