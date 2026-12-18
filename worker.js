@@ -4228,25 +4228,35 @@ async function uploadAnexoPatrocinioViaDrive(env, body) {
   if (!admin) return resposta({sucesso:false,mensagem:"Sessão inválida ou expirada."},401);
   if (!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET) return resposta({sucesso:false,mensagem:"Integração segura com Google Drive não configurada no Worker."},500);
   const evento = String(body.evento || "").trim().toUpperCase();
+  const recebimentoId = String(body.recebimentoId || "").trim();
   const nome = String(body.nome || "").trim();
   const mimeType = String(body.mimeType || "").trim().toLowerCase();
   const arquivoBase64 = String(body.arquivoBase64 || "").trim();
   if (!evento || !nome || !arquivoBase64) return resposta({sucesso:false,mensagem:"Informe o evento e o arquivo."},400);
+  if (!recebimentoId || recebimentoId.length > 150 || /[\\/]/.test(recebimentoId)) return resposta({sucesso:false,mensagem:"Identificador do recebimento inválido."},400);
+  if (!(await acessoEventoPermitido(admin, evento, env))) return resposta({sucesso:false,mensagem:"Você não possui acesso a este evento."},403);
   if (!["application/pdf","image/jpeg","image/png"].includes(mimeType)) return resposta({sucesso:false,mensagem:"Formato não permitido. Envie PDF, JPG ou PNG."},400);
   if (arquivoBase64.length > 7 * 1024 * 1024) return resposta({sucesso:false,mensagem:"Arquivo muito grande. O limite é de 5 MB."},400);
-  const payload = {action:"uploadAnexoPatrocinioWorker",internalSecret:env.GAS_UPLOAD_SECRET,evento,nome,mimeType,arquivoBase64};
+  const recebimento = await env.DB.prepare("SELECT id FROM sponsorship_receipts WHERE id=? AND event_id=? LIMIT 1").bind(recebimentoId,evento).first();
+  if (!recebimento) return resposta({sucesso:false,mensagem:"Recebimento de patrocínio não encontrado."},404);
+  const payload = {action:"uploadAnexoPatrocinioWorker",internalSecret:env.GAS_UPLOAD_SECRET,evento,recebimentoId,nome,mimeType,arquivoBase64};
   try {
     const upstream = await fetch(env.GAS_WEBAPP_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(payload),redirect:"follow"});
-    const raw = await upstream.text(); let result;
+    const raw = await upstream.text();
+    let result;
     try { result = JSON.parse(raw); } catch (_) { return resposta({sucesso:false,mensagem:"O Google Apps Script retornou uma resposta inválida."},502); }
-    if (!upstream.ok || !result.sucesso) return resposta({sucesso:false,mensagem:result.mensagem||"Não foi possível enviar o comprovante ao Google Drive."},502);
-    return resposta({sucesso:true,dados:result.dados});
+    if (!upstream.ok || !result.sucesso || !result.dados?.fileId) return resposta({sucesso:false,mensagem:result.mensagem||"Não foi possível enviar o comprovante ao Google Drive."},502);
+    const arquivo = result.dados;
+    await env.DB.prepare("INSERT INTO sponsorship_documents (id,event_id,receipt_id,drive_file_id,file_name,mime_type,file_size,drive_url,created_by) VALUES (?,?,?,?,?,?,?,?,?)").bind(
+      crypto.randomUUID(),evento,recebimentoId,String(arquivo.fileId),String(arquivo.nome||nome),
+      String(arquivo.mimeType||mimeType),Number(arquivo.tamanho||0),String(arquivo.url||""),admin.id||null
+    ).run();
+    return resposta({sucesso:true,dados:{...arquivo,recebimentoId}});
   } catch(error) {
     console.error("ERRO NO UPLOAD DO COMPROVANTE DE PATROCÍNIO:",error?.message||String(error));
-    return resposta({sucesso:false,mensagem:"Falha na comunicação com o Google Drive."},502);
+    return resposta({sucesso:false,mensagem:"Falha ao salvar ou vincular o anexo do patrocínio."},502);
   }
 }
-
 
 async function obterArquivoComprovantePatrocinio(request, env) {
   const body = await request.json().catch(() => ({}));
@@ -4255,32 +4265,17 @@ async function obterArquivoComprovantePatrocinio(request, env) {
   const evento = String(body.evento || "").trim().toUpperCase();
   const fileId = String(body.fileId || "").trim();
   if (!evento || !fileId) return resposta({sucesso:false,mensagem:"Comprovante inválido."},400);
-  if (!(await acessoEventoPermitido(admin, evento, env))) {
-    return resposta({sucesso:false,mensagem:"Você não possui acesso a este evento."},403);
-  }
-  const vinculo = await env.DB.prepare(`
-    SELECT id FROM sponsorship_receipts
-    WHERE proof_file_id=? AND event_id=? LIMIT 1
-  `).bind(fileId,evento).first();
-  if (!vinculo) return resposta({sucesso:false,mensagem:"Comprovante não encontrado ou sem permissão."},404);
-  if (!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET) {
-    return resposta({sucesso:false,mensagem:"Integração com Google Drive não configurada."},500);
-  }
+  if (!(await acessoEventoPermitido(admin, evento, env))) return resposta({sucesso:false,mensagem:"Você não possui acesso a este evento."},403);
+  const novo = await env.DB.prepare("SELECT d.id FROM sponsorship_documents d INNER JOIN sponsorship_receipts r ON r.id=d.receipt_id AND r.event_id=d.event_id WHERE d.drive_file_id=? AND d.event_id=? LIMIT 1").bind(fileId,evento).first();
+  const legado = novo ? null : await env.DB.prepare("SELECT id FROM sponsorship_receipts WHERE proof_file_id=? AND event_id=? LIMIT 1").bind(fileId,evento).first();
+  if (!novo && !legado) return resposta({sucesso:false,mensagem:"Comprovante não encontrado ou sem permissão."},404);
+  if (!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET) return resposta({sucesso:false,mensagem:"Integração com Google Drive não configurada."},500);
   try {
-    const upstream = await fetch(env.GAS_WEBAPP_URL,{
-      method:"POST",
-      headers:{"Content-Type":"text/plain;charset=utf-8"},
-      body:JSON.stringify({action:"getExpenseFileWorker",internalSecret:env.GAS_UPLOAD_SECRET,fileId}),
-      redirect:"follow"
-    });
+    const upstream = await fetch(env.GAS_WEBAPP_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({action:"getExpenseFileWorker",internalSecret:env.GAS_UPLOAD_SECRET,fileId}),redirect:"follow"});
     const raw = await upstream.text();
     let result;
-    try { result = JSON.parse(raw); } catch (_) {
-      return resposta({sucesso:false,mensagem:"O Google Drive retornou uma resposta inválida."},502);
-    }
-    if (!upstream.ok || !result.sucesso || !result.dados?.base64) {
-      return resposta({sucesso:false,mensagem:result.mensagem||"Não foi possível obter o comprovante."},502);
-    }
+    try { result = JSON.parse(raw); } catch (_) { return resposta({sucesso:false,mensagem:"O Google Drive retornou uma resposta inválida."},502); }
+    if (!upstream.ok || !result.sucesso || !result.dados?.base64) return resposta({sucesso:false,mensagem:result.mensagem||"Não foi possível obter o comprovante."},502);
     const dados=result.dados;
     const binary=atob(dados.base64);
     const bytes=new Uint8Array(binary.length);
@@ -4290,7 +4285,7 @@ async function obterArquivoComprovantePatrocinio(request, env) {
     const nome=String(dados.nome||"comprovante").replace(/[\r\n"\\]/g,"_");
     const headers=new Headers(CORS_HEADERS);
     headers.set("Content-Type",mime);
-    headers.set("Content-Disposition",`${inline?"inline":"attachment"}; filename="${nome}"; filename*=UTF-8''${encodeURIComponent(nome)}`);
+    headers.set("Content-Disposition",(inline?"inline":"attachment")+'; filename="'+nome+'"; filename*=UTF-8\'\''+encodeURIComponent(nome));
     headers.set("Cache-Control","private, no-store, max-age=0");
     headers.set("X-Content-Type-Options","nosniff");
     return new Response(bytes,{status:200,headers});
@@ -4339,12 +4334,26 @@ async function gerenciarPatrocinios(request, env) {
     if (body.action === "excluirPatrocinio") {
       const id = String(body.id || "");
       if (!id) return resposta({sucesso:false,mensagem:"Identificador do recebimento inválido."},400);
-      const result = await env.DB.prepare("DELETE FROM sponsorship_receipts WHERE id=? AND event_id=?").bind(id,evento).run();
-      if (!Number(result.meta?.changes || 0)) return resposta({sucesso:false,mensagem:"Recebimento não encontrado."},404);
+      const atual = await env.DB.prepare("SELECT id FROM sponsorship_receipts WHERE id=? AND event_id=? LIMIT 1").bind(id,evento).first();
+      if (!atual) return resposta({sucesso:false,mensagem:"Recebimento não encontrado."},404);
+      await env.DB.prepare("DELETE FROM sponsorship_documents WHERE receipt_id=? AND event_id=?").bind(id,evento).run();
+      await env.DB.prepare("DELETE FROM sponsorship_receipts WHERE id=? AND event_id=?").bind(id,evento).run();
       return resposta({sucesso:true,mensagem:"Recebimento excluído.",dados:{id}});
     }
-    const result = await env.DB.prepare(`SELECT id,sponsor_name,amount_cents,received_date,payment_method,notes,proof_file_id,proof_file_name,proof_url,created_at FROM sponsorship_receipts WHERE event_id=? ORDER BY received_date DESC,created_at DESC`).bind(evento).all();
-    const patrocinios = (result.results || []).map(x => ({id:x.id,patrocinador:x.sponsor_name||"",valor:Number(x.amount_cents||0)/100,dataRecebimento:x.received_date||"",formaPagamento:x.payment_method||"",observacoes:x.notes||"",proofFileId:x.proof_file_id||"",proofFileName:x.proof_file_name||"",proofUrl:x.proof_url||"",criadoEm:x.created_at||""}));
+    const result = await env.DB.prepare("SELECT id,sponsor_name,amount_cents,received_date,payment_method,notes,proof_file_id,proof_file_name,proof_url,created_at FROM sponsorship_receipts WHERE event_id=? ORDER BY received_date DESC,created_at DESC").bind(evento).all();
+    const anexosResult = await env.DB.prepare("SELECT receipt_id,drive_file_id,file_name,mime_type,file_size,drive_url,created_at FROM sponsorship_documents WHERE event_id=? ORDER BY created_at ASC,id ASC").bind(evento).all();
+    const anexosPorRecebimento = new Map();
+    for (const a of anexosResult.results || []) {
+      if (!anexosPorRecebimento.has(a.receipt_id)) anexosPorRecebimento.set(a.receipt_id, []);
+      anexosPorRecebimento.get(a.receipt_id).push({fileId:a.drive_file_id,nome:a.file_name||"Anexo",mimeType:a.mime_type||"",tamanho:Number(a.file_size||0),url:a.drive_url||"",criadoEm:a.created_at||""});
+    }
+    const patrocinios = (result.results || []).map(x => ({
+      id:x.id,patrocinador:x.sponsor_name||"",valor:Number(x.amount_cents||0)/100,
+      dataRecebimento:x.received_date||"",formaPagamento:x.payment_method||"",
+      observacoes:x.notes||"",proofFileId:x.proof_file_id||"",
+      proofFileName:x.proof_file_name||"",proofUrl:x.proof_url||"",
+      anexos:anexosPorRecebimento.get(x.id)||[],criadoEm:x.created_at||""
+    }));
     return resposta({sucesso:true,dados:{evento,patrocinios,totalRecebido:patrocinios.reduce((s,x)=>s+Math.round(x.valor*100),0)/100}});
   } catch (erro) {
     console.error("ERRO AO GERENCIAR PATROCÍNIOS:",erro?.message||String(erro));
