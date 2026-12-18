@@ -4761,9 +4761,10 @@ async function responderAssistentePublico(request, env) {
       timeZone: "America/Fortaleza", year: "numeric", month: "2-digit", day: "2-digit"
     }).formatToParts(new Date());
     const hojeFortaleza = `${partesHoje.find(p => p.type === "year").value}-${partesHoje.find(p => p.type === "month").value}-${partesHoje.find(p => p.type === "day").value}`;
+    await garantirColunaIdadeMinimaCategorias(env);
     const [categoriasResult, percursosResult, loteAtual] = await Promise.all([
       env.DB.prepare(
-        "SELECT c.id, c.name, c.max_age, c.is_local, c.participation_type, c.composition, c.required_documents, c.route_id, r.name AS route_name, r.distance_km AS route_distance_km FROM categories c LEFT JOIN routes r ON r.id = c.route_id AND r.event_id = c.event_id AND r.active = 1 WHERE c.event_id = ? AND c.active = 1 ORDER BY c.name"
+        "SELECT c.id, c.name, c.min_age, c.max_age, c.is_local, c.participation_type, c.composition, c.required_documents, c.route_id, r.name AS route_name, r.distance_km AS route_distance_km FROM categories c LEFT JOIN routes r ON r.id = c.route_id AND r.event_id = c.event_id AND r.active = 1 WHERE c.event_id = ? AND c.active = 1 ORDER BY c.name"
       ).bind(evento).all(),
       env.DB.prepare(
         "SELECT name, distance_km, elevation_m, description FROM routes WHERE event_id = ? AND active = 1 ORDER BY sort_order, name"
@@ -4789,6 +4790,7 @@ async function responderAssistentePublico(request, env) {
           : Number(tabelaPreco?.general_amount_cents ?? 0));
       return {
         nome: c.name,
+        idadeMinima: c.min_age,
         idadeMaxima: c.max_age,
         categoriaLocal: local,
         tipoParticipacao: c.participation_type,
