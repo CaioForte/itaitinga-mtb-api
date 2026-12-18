@@ -5182,6 +5182,7 @@ function obterPastaEventoModuloRegistro_(evento, modulo, registro, criar) {
   if (!pastaModulo) return null;
   return pasta(pastaModulo, registroSeguro, criar);
 }
+
 function obterArquivoDaPastaRegistro_(pasta, fileId) {
   if (!pasta || !fileId) return null;
   const arquivos = pasta.getFiles();
