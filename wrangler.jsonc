@@ -14,6 +14,8 @@
     }
   ],
   "vars": {
+    "APP_ENV": "PRODUCAO",
+    "ATTACHMENT_RECONCILIATION_ENABLED": "true",
     "INFINITEPAY_HANDLE": "itaitingamtbrace",
     "MTB_PAYMENT_URL": "https://itaitinga-mtb-inscricoes.pages.dev/pagamento.html",
     "TRAIL_PAYMENT_URL": "https://itaitingatrailrun.pages.dev/pagamento.html",
