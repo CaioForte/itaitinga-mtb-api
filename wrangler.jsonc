@@ -17,6 +17,7 @@
     "INFINITEPAY_HANDLE": "itaitingamtbrace",
     "MTB_PAYMENT_URL": "https://itaitinga-mtb-inscricoes.pages.dev/pagamento.html",
     "TRAIL_PAYMENT_URL": "https://itaitingatrailrun.pages.dev/pagamento.html",
-    "WORKER_PUBLIC_URL": "https://itaitinga-mtb-api.itaitingamtbrace.workers.dev"
+    "WORKER_PUBLIC_URL": "https://itaitinga-mtb-api.itaitingamtbrace.workers.dev",
+    "GAS_WEBAPP_URL": "https://script.google.com/macros/s/AKfycbzBL3zWUZLpSDvR_Oomuk50_3YkfEWb_WlwhALZAO1d3BbXOvPAE64gHwZ8SiTVAyHf/exec"
   }
 }
