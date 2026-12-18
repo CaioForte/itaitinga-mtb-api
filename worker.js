@@ -12,7 +12,7 @@ const PRIVACY_POLICY_VERSION = "2026-12-17-v1";
 const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
-  "Access-Control-Expose-Headers": "Content-Disposition"
+  "Access-Control-Expose-Headers": "Content-Disposition, Server-Timing"
 };
 
 
