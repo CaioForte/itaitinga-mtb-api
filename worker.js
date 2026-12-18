@@ -3503,7 +3503,7 @@ async function chamarGasArquivoInscricao(env, payload) {
 }
 
 async function sincronizarDocumentosInscricaoDrive(env, inscricao) {
-  const dados = await chamarGasArquivoInscricao(env, { action:"listRegistrationFilesWorker", numero:inscricao.registration_number, cpf:inscricao.cpf || "" });
+  const dados = await chamarGasArquivoInscricao(env, { action:"listRegistrationFilesWorker", evento:inscricao.event_id, numero:inscricao.registration_number, cpf:inscricao.cpf || "" });
   const arquivos = Array.isArray(dados.arquivos) ? dados.arquivos : [];
   for (const arquivo of arquivos) {
     const fileId = String(arquivo.fileId || "").trim();
@@ -3716,7 +3716,7 @@ async function obterArquivoDocumentoInscricao(request, env) {
   `).bind("drive:"+fileId,evento).first();
   if(!vinculo) return resposta({sucesso:false,mensagem:"Documento não encontrado ou sem permissão."},404);
   try {
-    const dados=await chamarGasArquivoInscricao(env,{action:"getRegistrationFileWorker",numero:vinculo.registration_number,cpf:vinculo.cpf||"",fileId});
+    const dados=await chamarGasArquivoInscricao(env,{action:"getRegistrationFileWorker",evento,numero:vinculo.registration_number,cpf:vinculo.cpf||"",fileId});
     if(!dados.base64) return resposta({sucesso:false,mensagem:"O arquivo não foi localizado na pasta desta inscrição."},404);
     const binary=atob(dados.base64),bytes=new Uint8Array(binary.length);
     for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
@@ -4119,7 +4119,7 @@ async function obterArquivoAnexoDespesa(request, env) {
 
   // Autoriza somente arquivos realmente vinculados a uma parcela de despesa do evento.
   const vinculo = await env.DB.prepare(`
-    SELECT a.drive_file_id
+    SELECT a.drive_file_id, e.expense_number
     FROM expense_payment_attachments a
     JOIN expense_payments p ON p.id=a.payment_id
     JOIN expenses e ON e.id=p.expense_id
@@ -4136,7 +4136,7 @@ async function obterArquivoAnexoDespesa(request, env) {
     const upstream = await fetch(env.GAS_WEBAPP_URL, {
       method:"POST",
       headers:{"Content-Type":"text/plain;charset=utf-8"},
-      body:JSON.stringify({action:"getExpenseFileWorker", internalSecret:env.GAS_UPLOAD_SECRET, fileId}),
+      body:JSON.stringify({action:"getExpensePaymentAttachmentWorker", internalSecret:env.GAS_UPLOAD_SECRET, evento, numero:vinculo.expense_number, fileId}),
       redirect:"follow"
     });
     const raw = await upstream.text();
@@ -4266,12 +4266,13 @@ async function obterArquivoComprovantePatrocinio(request, env) {
   const fileId = String(body.fileId || "").trim();
   if (!evento || !fileId) return resposta({sucesso:false,mensagem:"Comprovante inválido."},400);
   if (!(await acessoEventoPermitido(admin, evento, env))) return resposta({sucesso:false,mensagem:"Você não possui acesso a este evento."},403);
-  const novo = await env.DB.prepare("SELECT d.id FROM sponsorship_documents d INNER JOIN sponsorship_receipts r ON r.id=d.receipt_id AND r.event_id=d.event_id WHERE d.drive_file_id=? AND d.event_id=? LIMIT 1").bind(fileId,evento).first();
+  const novo = await env.DB.prepare("SELECT d.id, d.receipt_id FROM sponsorship_documents d INNER JOIN sponsorship_receipts r ON r.id=d.receipt_id AND r.event_id=d.event_id WHERE d.drive_file_id=? AND d.event_id=? LIMIT 1").bind(fileId,evento).first();
   const legado = novo ? null : await env.DB.prepare("SELECT id FROM sponsorship_receipts WHERE proof_file_id=? AND event_id=? LIMIT 1").bind(fileId,evento).first();
+   const recebimentoId = String(novo?.receipt_id || legado?.id || "");
   if (!novo && !legado) return resposta({sucesso:false,mensagem:"Comprovante não encontrado ou sem permissão."},404);
   if (!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET) return resposta({sucesso:false,mensagem:"Integração com Google Drive não configurada."},500);
   try {
-    const upstream = await fetch(env.GAS_WEBAPP_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({action:"getExpenseFileWorker",internalSecret:env.GAS_UPLOAD_SECRET,fileId}),redirect:"follow"});
+    const upstream = await fetch(env.GAS_WEBAPP_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({action:"getSponsorshipAttachmentWorker",internalSecret:env.GAS_UPLOAD_SECRET,evento,recebimentoId,fileId,legado:!novo}),redirect:"follow"});
     const raw = await upstream.text();
     let result;
     try { result = JSON.parse(raw); } catch (_) { return resposta({sucesso:false,mensagem:"O Google Drive retornou uma resposta inválida."},502); }
