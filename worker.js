@@ -3926,7 +3926,7 @@ async function gerenciarCatalogo(request, env) {
         criadoEm: x.created_at || "", evento,
         documentosObrigatorios: documentosCategoria(x.required_documents)
       }));
-      return resposta({ sucesso: true, dados: { evento, eventDate: eventoAtivo.event_date || null, categorias } });
+      return resposta({ sucesso: true, dados: { evento, categorias } });
     }
 
     if (acao === "lotes") {
@@ -5240,7 +5240,7 @@ export default {
 
         const [result, lote] = await Promise.all([
           env.DB.prepare(`
-            SELECT c.id, c.name, c.max_age, c.is_local, c.participation_type, c.composition, c.required_documents, c.route_id,
+            SELECT c.id, c.name, c.min_age, c.max_age, c.is_local, c.participation_type, c.composition, c.required_documents, c.route_id,
                    r.name AS route_name, r.distance_km AS route_distance_km
             FROM categories c
             LEFT JOIN routes r ON r.id = c.route_id AND r.event_id = c.event_id AND r.active = 1
@@ -5287,6 +5287,7 @@ export default {
             composition: c.composition || "LIVRE",
             isLocal,
             minAge: c.min_age == null ? null : Number(c.min_age),
+            minAge: c.min_age == null ? null : Number(c.min_age),
             maxAge: c.max_age == null ? null : Number(c.max_age),
             requiredDocuments: (() => {
               const docs = documentosCategoria(c.required_documents);
@@ -5298,7 +5299,7 @@ export default {
               c.route_name ? "Percurso: " + c.route_name + (c.route_distance_km ? " • " + Number(c.route_distance_km) + " km" : "") : ""].filter(Boolean).join(" • ")
           });
         }
-        return resposta({ sucesso: true, dados: { evento, categorias } });
+        return resposta({ sucesso: true, dados: { evento, eventDate: eventoAtivo.event_date || null, categorias } });
       }
 
       if (url.pathname === "/health" && request.method === "GET") {
