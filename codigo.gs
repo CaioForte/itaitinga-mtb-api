@@ -5274,6 +5274,106 @@ function obterAnexoInscricaoWorker_(body) {
   };
 }
 
+/*
+ * Leitura segura de anexos de despesas solicitada exclusivamente pelo Worker.
+ * O Worker valida a sessão, o evento e o vínculo do fileId no D1; aqui
+ * repetimos a validação do registro e restringimos a busca à pasta da despesa.
+ */
+function obterAnexoDespesaWorker_(body) {
+  const evento = String(body.evento || "").trim().toUpperCase();
+  const numero = Number(body.numero || 0);
+  const fileId = String(body.fileId || "").trim();
+
+  if (!/^[A-Z0-9_-]{1,100}$/.test(evento) || !Number.isSafeInteger(numero) || numero < 1 || !fileId) {
+    throw new Error("Dados do anexo da despesa inválidos.");
+  }
+
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Despesas");
+  if (!sheet) throw new Error("A aba Despesas não existe.");
+
+  const ultimaLinha = sheet.getLastRow();
+  let encontrada = false;
+  if (ultimaLinha >= 2) {
+    const registros = sheet.getRange(2, 1, ultimaLinha - 1, 2).getValues();
+    for (let i = 0; i < registros.length; i++) {
+      if (Number(registros[i][0] || 0) === numero &&
+          String(registros[i][1] || "").trim().toUpperCase() === evento) {
+        encontrada = true;
+        break;
+      }
+    }
+  }
+  if (!encontrada) throw new Error("Despesa não encontrada.");
+
+  const nomePasta = "DESPESA-" + String(numero).padStart(3, "0");
+  const pasta = obterPastaEventoModuloRegistro_(evento, "DESPESAS", nomePasta, false);
+  if (!pasta) throw new Error("Pasta da despesa não encontrada.");
+
+  const arquivo = obterArquivoDaPastaRegistro_(pasta, fileId);
+  if (!arquivo || arquivo.isTrashed()) throw new Error("O arquivo não pertence a esta despesa.");
+
+  const blob = arquivo.getBlob();
+  const mimeType = String(blob.getContentType() || arquivo.getMimeType() || "application/octet-stream").toLowerCase();
+  const permitidos = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
+  if (!permitidos.includes(mimeType)) throw new Error("Tipo de arquivo não permitido para visualização.");
+
+  const bytes = blob.getBytes();
+  return {
+    nome: arquivo.getName(),
+    mimeType: mimeType,
+    tamanho: bytes.length,
+    base64: Utilities.base64Encode(bytes)
+  };
+}
+
+/*
+ * Leitura segura de anexos de patrocínio. Para anexos atuais, o arquivo
+ * precisa estar na pasta do recebimento. Para comprovantes legados, o Worker
+ * só envia a solicitação após confirmar no D1 o vínculo fileId/evento/recebimento;
+ * nesse caso permitimos recuperar o arquivo pelo ID para manter compatibilidade
+ * com arquivos antigos que não estejam na estrutura nova de pastas.
+ */
+function obterAnexoPatrocinioWorker_(body) {
+  const evento = String(body.evento || "").trim().toUpperCase();
+  const recebimentoId = String(body.recebimentoId || "").trim();
+  const fileId = String(body.fileId || "").trim();
+  const legado = body.legado === true;
+
+  if (!/^[A-Z0-9_-]{1,100}$/.test(evento) ||
+      !recebimentoId || recebimentoId.length > 150 || /[\\/]/.test(recebimentoId) ||
+      !fileId) {
+    throw new Error("Dados do comprovante de patrocínio inválidos.");
+  }
+
+  const pasta = obterPastaEventoModuloRegistro_(evento, "PATROCINIOS", recebimentoId, false);
+  let arquivo = obterArquivoDaPastaRegistro_(pasta, fileId);
+
+  if (!arquivo && legado) {
+    try {
+      arquivo = DriveApp.getFileById(fileId);
+    } catch (erro) {
+      arquivo = null;
+    }
+  }
+
+  if (!arquivo || arquivo.isTrashed()) {
+    throw new Error("O arquivo não pertence a este recebimento de patrocínio ou não está disponível.");
+  }
+
+  const blob = arquivo.getBlob();
+  const mimeType = String(blob.getContentType() || arquivo.getMimeType() || "application/octet-stream").toLowerCase();
+  const permitidos = ["application/pdf", "image/jpeg", "image/png"];
+  if (!permitidos.includes(mimeType)) throw new Error("Tipo de arquivo não permitido para visualização.");
+
+  const bytes = blob.getBytes();
+  return {
+    nome: arquivo.getName(),
+    mimeType: mimeType,
+    tamanho: bytes.length,
+    base64: Utilities.base64Encode(bytes)
+  };
+}
+
 function obterPastaPercursosWorker_(evento, routeId, criar) {
   const idSeguro = String(routeId || "").trim();
   if (!idSeguro || idSeguro.length > 150 || /[\\/]/.test(idSeguro)) throw new Error("Identificador do percurso inválido.");
