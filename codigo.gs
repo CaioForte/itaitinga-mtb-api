@@ -5345,7 +5345,7 @@ function obterAnexoPatrocinioWorker_(body) {
     throw new Error("Dados do comprovante de patrocínio inválidos.");
   }
 
-  const pasta = obterPastaEventoModuloRegistro_(evento, "PATROCINIOS", recebimentoId, false);
+  const pasta = obterPastaEventoModuloRegistro_(evento, "PATROCINIOS", recebimentoId.toUpperCase(), false);
   let arquivo = obterArquivoDaPastaRegistro_(pasta, fileId);
 
   if (!arquivo && legado) {
