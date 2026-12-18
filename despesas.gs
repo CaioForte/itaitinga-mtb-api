@@ -417,6 +417,36 @@ function uploadAnexoDespesa_(body, sessaoValidadaPeloWorker) {
 }
 
 /* =====================================================
+   LISTAR ANEXOS DA DESPESA PELO WORKER
+   ===================================================== */
+function listarAnexosDespesaWorker_(body) {
+  const evento = String(body.evento || "").trim().toUpperCase();
+  const numero = Number(body.numero || 0);
+  if (!/^[A-Z0-9_-]{1,100}$/.test(evento) || !Number.isSafeInteger(numero) || numero < 1) throw new Error("Dados da despesa inválidos.");
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("Despesas");
+  if (!sheet) throw new Error("A aba Despesas não existe.");
+  const ultimaLinha = sheet.getLastRow();
+  let encontrada = false;
+  if (ultimaLinha >= 2) {
+    const registros = sheet.getRange(2, 1, ultimaLinha - 1, 2).getValues();
+    encontrada = registros.some(linha => Number(linha[0] || 0) === numero && String(linha[1] || "").trim().toUpperCase() === evento);
+  }
+  if (!encontrada) throw new Error("Despesa não encontrada.");
+  const nomePasta = "DESPESA-" + String(numero).padStart(3, "0");
+  const pasta = obterPastaEventoModuloRegistro_(evento, "DESPESAS", nomePasta, false);
+  if (!pasta) return { anexos: [] };
+  const arquivos = pasta.getFiles();
+  const anexos = [];
+  while (arquivos.hasNext()) {
+    const arquivo = arquivos.next();
+    if (arquivo.isTrashed()) continue;
+    anexos.push({ fileId: arquivo.getId(), nome: arquivo.getName(), mimeType: arquivo.getMimeType(), tamanho: arquivo.getSize(), criadoEm: arquivo.getDateCreated() });
+  }
+  anexos.sort((a, b) => new Date(a.criadoEm) - new Date(b.criadoEm));
+  return { anexos };
+}
+
+/* =====================================================
    LISTAR ANEXOS DA DESPESA
    ===================================================== */
 
