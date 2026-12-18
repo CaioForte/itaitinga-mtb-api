@@ -4103,6 +4103,29 @@ async function uploadAnexoDespesaViaDrive(env, body) {
   }
 }
 
+async function listarAnexosDespesaViaDrive(env, body) {
+  const admin = await validarSessao(body.token, env);
+  if (!admin) return resposta({ sucesso:false, mensagem:"Sessão inválida ou expirada." },401);
+  const evento = String(body.evento || "").trim().toUpperCase();
+  const numero = Number(body.numero || 0);
+  if (!evento || evento.length > 100 || !Number.isSafeInteger(numero) || numero < 1) return resposta({sucesso:false,mensagem:"Despesa inválida."},400);
+  if (!(await acessoEventoPermitido(admin, evento, env))) return resposta({sucesso:false,mensagem:"Você não possui acesso a este evento ou ele está inativo."},403);
+  const despesa = await env.DB.prepare("SELECT id FROM expenses WHERE event_id=? AND expense_number=? LIMIT 1").bind(evento, numero).first();
+  if (!despesa) return resposta({sucesso:false,mensagem:"Despesa não encontrada."},404);
+  if (!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET) return resposta({sucesso:false,mensagem:"Integração segura com Google Drive não configurada no Worker."},500);
+  try {
+    const upstream = await fetch(env.GAS_WEBAPP_URL, { method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"}, body:JSON.stringify({action:"listExpenseAttachmentsWorker",internalSecret:env.GAS_UPLOAD_SECRET,evento,numero}), redirect:"follow" });
+    const raw = await upstream.text();
+    let result;
+    try { result = JSON.parse(raw); } catch (_) { return resposta({sucesso:false,mensagem:"O Google Apps Script retornou uma resposta inválida."},502); }
+    if (!upstream.ok || !result.sucesso) return resposta({sucesso:false,mensagem:result.mensagem||"Não foi possível listar os anexos da despesa."},502);
+    return resposta({sucesso:true,dados:result.dados||{anexos:[]}});
+  } catch (error) {
+    console.error("ERRO AO LISTAR ANEXOS DA DESPESA:",error?.message||String(error));
+    return resposta({sucesso:false,mensagem:"Falha na comunicação com o Google Drive."},502);
+  }
+}
+
 async function obterArquivoAnexoDespesa(request, env) {
   const body = await request.json();
   const admin = await validarSessao(body.token, env);
@@ -4117,16 +4140,12 @@ async function obterArquivoAnexoDespesa(request, env) {
     return resposta({ sucesso:false, mensagem:"Você não possui acesso a este evento ou ele está inativo." },403);
   }
 
-  // Autoriza somente arquivos realmente vinculados a uma parcela de despesa do evento.
-  const vinculo = await env.DB.prepare(`
-    SELECT a.drive_file_id, e.expense_number
-    FROM expense_payment_attachments a
-    JOIN expense_payments p ON p.id=a.payment_id
-    JOIN expenses e ON e.id=p.expense_id
-    WHERE a.drive_file_id=? AND e.event_id=?
-    LIMIT 1
-  `).bind(fileId, evento).first();
-  if (!vinculo) return resposta({ sucesso:false, mensagem:"Comprovante não encontrado ou sem permissão." },404);
+  // O Worker confirma que a despesa pertence ao evento; o Apps Script valida
+  // que o fileId está fisicamente dentro da pasta exclusiva dessa despesa.
+  const numero = Number(body.numero || 0);
+  if (!Number.isSafeInteger(numero) || numero < 1) return resposta({sucesso:false,mensagem:"Despesa inválida."},400);
+  const despesa = await env.DB.prepare("SELECT expense_number FROM expenses WHERE event_id=? AND expense_number=? LIMIT 1").bind(evento, numero).first();
+  if (!despesa) return resposta({sucesso:false,mensagem:"Despesa não encontrada."},404);
 
   if (!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET) {
     return resposta({ sucesso:false, mensagem:"Integração com Google Drive não configurada." },500);
@@ -4136,7 +4155,7 @@ async function obterArquivoAnexoDespesa(request, env) {
     const upstream = await fetch(env.GAS_WEBAPP_URL, {
       method:"POST",
       headers:{"Content-Type":"text/plain;charset=utf-8"},
-      body:JSON.stringify({action:"getExpensePaymentAttachmentWorker", internalSecret:env.GAS_UPLOAD_SECRET, evento, numero:vinculo.expense_number, fileId}),
+      body:JSON.stringify({action:"getExpensePaymentAttachmentWorker", internalSecret:env.GAS_UPLOAD_SECRET, evento, numero:despesa.expense_number, fileId}),
       redirect:"follow"
     });
     const raw = await upstream.text();
@@ -5436,6 +5455,7 @@ export default {
         if (body.action === "registrarPagamento") return await registrarPagamentoDespesa(env, body);
         if (body.action === "vincularAnexoPagamento") return await vincularAnexoPagamento(env, body);
         if (body.action === "uploadAnexoDespesa") return await uploadAnexoDespesaViaDrive(env, body);
+        if (body.action === "listarAnexosDespesa") return await listarAnexosDespesaViaDrive(env, body);
         return await listarDespesasD1(null, env, body);
       }
 
