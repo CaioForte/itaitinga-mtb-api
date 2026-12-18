@@ -1,3 +1,5 @@
+import { reconcileAttachmentsForProduction } from "./attachment-reconciliation-production.js";
+
 
 
 const ALLOWED_ORIGINS = new Set([
@@ -5264,6 +5266,23 @@ export default {
       }
 
 
+
+
+      if (url.pathname === "/admin/attachments/reconcile" && request.method === "POST") {
+        const acessoNegado = await validarAcessoEventoRequisicao(request, env);
+        if (acessoNegado) return acessoNegado;
+        const body = await request.json().catch(() => ({}));
+        const evento = String(body.evento || "").trim().toUpperCase();
+        try {
+          const report = await reconcileAttachmentsForProduction(env, evento);
+          return resposta({ sucesso: true, dados: report });
+        } catch (erro) {
+          console.error("ERRO NA RECONCILIAÇÃO DE ANEXOS:", erro?.message || String(erro));
+          const mensagem = String(erro?.message || "Não foi possível executar a reconciliação de anexos.");
+          const status = /somente no Worker PRODUCAO|não configurado|não configurada|inválida|incompatível|não foi possível validar o schema/i.test(mensagem) ? 503 : 502;
+          return resposta({ sucesso: false, mensagem }, status);
+        }
+      }
 
       if (url.pathname === "/admin/dashboard" && request.method === "POST") {
 
