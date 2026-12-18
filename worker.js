@@ -4268,7 +4268,7 @@ async function obterArquivoComprovantePatrocinio(request, env) {
   if (!(await acessoEventoPermitido(admin, evento, env))) return resposta({sucesso:false,mensagem:"Você não possui acesso a este evento."},403);
   const novo = await env.DB.prepare("SELECT d.id, d.receipt_id FROM sponsorship_documents d INNER JOIN sponsorship_receipts r ON r.id=d.receipt_id AND r.event_id=d.event_id WHERE d.drive_file_id=? AND d.event_id=? LIMIT 1").bind(fileId,evento).first();
   const legado = novo ? null : await env.DB.prepare("SELECT id FROM sponsorship_receipts WHERE proof_file_id=? AND event_id=? LIMIT 1").bind(fileId,evento).first();
-   const recebimentoId = String(novo?.receipt_id || legado?.id || "");
+  const recebimentoId = String(novo?.receipt_id || legado?.id || "");
   if (!novo && !legado) return resposta({sucesso:false,mensagem:"Comprovante não encontrado ou sem permissão."},404);
   if (!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET) return resposta({sucesso:false,mensagem:"Integração com Google Drive não configurada."},500);
   try {
