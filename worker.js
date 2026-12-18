@@ -1616,7 +1616,30 @@ async function uploadDocumentoInscricaoDrive(env, body, numero) {
 }
 
 
+let colunaIdadeMinimaCategoriasPromise = null;
+async function garantirColunaIdadeMinimaCategorias(env) {
+  if (!colunaIdadeMinimaCategoriasPromise) {
+    colunaIdadeMinimaCategoriasPromise = (async () => {
+      const cols = await env.DB.prepare("PRAGMA table_info(categories)").all();
+      if (!(cols.results || []).some(x => x.name === "min_age")) {
+        try { await env.DB.prepare("ALTER TABLE categories ADD COLUMN min_age INTEGER").run(); }
+        catch (e) { const check = await env.DB.prepare("PRAGMA table_info(categories)").all(); if (!(check.results || []).some(x => x.name === "min_age")) throw e; }
+      }
+    })().catch(e => { colunaIdadeMinimaCategoriasPromise = null; throw e; });
+  }
+  return colunaIdadeMinimaCategoriasPromise;
+}
+function calcularIdadeNaData_(nascimento, referencia) {
+  const n=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(nascimento||""));
+  const r=/^(\d{4})-(\d{2})-(\d{2})$/.exec(String(referencia||"").slice(0,10));
+  if(!n||!r)return null;
+  const [a,m,d]=n.slice(1).map(Number),[ar,mr,dr]=r.slice(1).map(Number);
+  const dn=new Date(Date.UTC(a,m-1,d)),de=new Date(Date.UTC(ar,mr-1,dr));
+  if(dn.getUTCFullYear()!==a||dn.getUTCMonth()!==m-1||dn.getUTCDate()!==d||de.getUTCFullYear()!==ar||de.getUTCMonth()!==mr-1||de.getUTCDate()!==dr||dn>de)return null;
+  let idade=ar-a;if(mr<m||(mr===m&&dr<d))idade--;return idade;
+}
 async function cadastrarInscricaoD1(request, env) {
+  await garantirColunaIdadeMinimaCategorias(env);
   const body = await request.json();
   const isPublic = new URL(request.url).pathname === "/public/registrations";
   const admin = isPublic ? null : await validarSessao(body.token, env);
@@ -1639,7 +1662,7 @@ async function cadastrarInscricaoD1(request, env) {
 
   const evento = String(body.evento || "").trim().toUpperCase();
   const eventoExiste = await env.DB.prepare(
-    "SELECT id, active, start_date, registration_end_date FROM events WHERE id=? LIMIT 1"
+    "SELECT id, active, start_date, registration_end_date, event_date FROM events WHERE id=? LIMIT 1"
   ).bind(evento).first();
 
   if (!eventoExiste || (isPublic && Number(eventoExiste.active) !== 1)) {
@@ -1666,7 +1689,7 @@ async function cadastrarInscricaoD1(request, env) {
   }
 
   const categoria = await env.DB.prepare(`
-    SELECT id,name,max_age,required_documents,is_local,participation_type,composition,route_id
+    SELECT id,name,min_age,max_age,required_documents,is_local,participation_type,composition,route_id
     FROM categories
     WHERE event_id=? AND active=1 AND lower(name)=lower(?)
     LIMIT 1
@@ -1739,20 +1762,15 @@ async function cadastrarInscricaoD1(request, env) {
     }];
   }
 
-  const idadeMaxima = categoria.max_age == null ? null : Number(categoria.max_age);
-  const partesDataHoje = new Intl.DateTimeFormat("en-US", {timeZone:"America/Fortaleza",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
-  const hojeParts = {ano:Number(partesDataHoje.find(p=>p.type==="year").value),mes:Number(partesDataHoje.find(p=>p.type==="month").value),dia:Number(partesDataHoje.find(p=>p.type==="day").value)};
-  for (const atleta of atletas) {
-    if (isPublic && idadeMaxima !== null && atleta.dataNascimento) {
-      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(atleta.dataNascimento);
-      if (!match) return resposta({sucesso:false,mensagem:"Informe uma data de nascimento válida para o atleta " + atleta.indice + "."},400);
-      const ano=Number(match[1]), mes=Number(match[2]), dia=Number(match[3]);
-      const nascimento=new Date(ano,mes-1,dia);
-      if (nascimento.getFullYear()!==ano || nascimento.getMonth()!==mes-1 || nascimento.getDate()!==dia || ano>hojeParts.ano || (ano===hojeParts.ano && (mes>hojeParts.mes || (mes===hojeParts.mes && dia>hojeParts.dia)))) return resposta({sucesso:false,mensagem:"A data de nascimento do atleta " + atleta.indice + " é inválida."},400);
-      let idade=hojeParts.ano-ano;
-      if (hojeParts.mes<mes || (hojeParts.mes===mes && hojeParts.dia<dia)) idade--;
-      if (idade>idadeMaxima) return resposta({sucesso:false,mensagem:"O atleta " + atleta.indice + " tem " + idade + " anos e não atende ao limite de idade desta categoria (máximo de " + idadeMaxima + " anos)."},400);
-    }
+  const idadeMinima=categoria.min_age==null?null:Number(categoria.min_age),idadeMaxima=categoria.max_age==null?null:Number(categoria.max_age);
+  const dataEvento=String(eventoExiste.event_date||"").slice(0,10);
+  if(isPublic&&!/^\d{4}-\d{2}-\d{2}$/.test(dataEvento))return resposta({sucesso:false,mensagem:"A data do evento não está configurada corretamente. Entre em contato com a organização."},500);
+  for(const atleta of atletas){
+    if(!isPublic||(atleta.indice===2&&categoriaDupla&&!atleta.dataNascimento))continue;
+    const idade=calcularIdadeNaData_(atleta.dataNascimento,dataEvento);
+    if(idade===null)return resposta({sucesso:false,mensagem:"Informe uma data de nascimento válida para o atleta "+atleta.indice+", anterior ou igual à data do evento."},400);
+    if(idadeMinima!==null&&idade<idadeMinima)return resposta({sucesso:false,mensagem:"O atleta "+atleta.indice+" terá "+idade+" anos na data do evento e não atende à idade mínima de "+idadeMinima+" anos."},400);
+    if(idadeMaxima!==null&&idade>idadeMaxima)return resposta({sucesso:false,mensagem:"O atleta "+atleta.indice+" terá "+idade+" anos na data do evento e não atende à idade máxima de "+idadeMaxima+" anos."},400);
   }
 
   for (const atleta of atletas) {
@@ -3828,6 +3846,7 @@ async function baixarGpxPercurso(request, env) {
 }
 
 async function gerenciarCatalogo(request, env) {
+  await garantirColunaIdadeMinimaCategorias(env);
   const body = await request.json();
   const admin = await validarSessao(body.token, env);
   if (!admin) return resposta({ sucesso: false, mensagem: "Sessão inválida ou expirada." }, 401);
@@ -3897,17 +3916,17 @@ async function gerenciarCatalogo(request, env) {
     }
     if (acao === "adminCategorias" || acao === "listarCategorias") {
       const result = await env.DB.prepare(`
-        SELECT id, name, max_age, required_documents, is_local, participation_type, composition, route_id, active, created_at
+        SELECT id, name, min_age, max_age, required_documents, is_local, participation_type, composition, route_id, active, created_at
         FROM categories WHERE event_id = ? ORDER BY name COLLATE NOCASE
       `).bind(evento).all();
       const categorias = (result.results || []).map(x => ({
-        id: x.id, nome: x.name, idadeMaxima: x.max_age == null ? null : Number(x.max_age),
+        id: x.id, nome: x.name, idadeMinima: x.min_age == null ? null : Number(x.min_age), idadeMaxima: x.max_age == null ? null : Number(x.max_age),
         ativo: Number(x.active) === 1, local: Number(x.is_local) === 1,
         tipoParticipacao: x.participation_type || "INDIVIDUAL", composicao: x.composition || "LIVRE", percursoId: x.route_id || "",
         criadoEm: x.created_at || "", evento,
         documentosObrigatorios: documentosCategoria(x.required_documents)
       }));
-      return resposta({ sucesso: true, dados: { evento, categorias } });
+      return resposta({ sucesso: true, dados: { evento, eventDate: eventoAtivo.event_date || null, categorias } });
     }
 
     if (acao === "lotes") {
@@ -3956,6 +3975,8 @@ async function gerenciarCatalogo(request, env) {
     if (acao === "criarCategoria" || acao === "editarCategoria") {
       const nome = String(body.nome || "").trim();
       const id = String(body.id || "").trim();
+      const idadeMinimaRaw = body.idadeMinima;
+      const idadeMinima = idadeMinimaRaw === "" || idadeMinimaRaw == null ? null : Number(idadeMinimaRaw);
       const idadeRaw = body.idadeMaxima;
       const idade = idadeRaw === "" || idadeRaw == null ? null : Number(idadeRaw);
       const local = body.local === true || Number(body.local) === 1;
@@ -3973,22 +3994,24 @@ async function gerenciarCatalogo(request, env) {
       const docs = documentosCategoria(body.documentosObrigatorios);
       if (local && !docs.includes("COMPROVANTE_RESIDENCIA")) docs.push("COMPROVANTE_RESIDENCIA");
       if (!nome) return resposta({ sucesso: false, mensagem: "Informe o nome da categoria." }, 400);
-      if (idade !== null && (!Number.isFinite(idade) || idade <= 0 || idade > 120)) return resposta({ sucesso: false, mensagem: "Informe uma idade máxima válida." }, 400);
+      if (idadeMinima !== null && (!Number.isInteger(idadeMinima) || idadeMinima < 0 || idadeMinima > 120)) return resposta({ sucesso: false, mensagem: "Informe uma idade mínima válida." }, 400);
+      if (idade !== null && (!Number.isInteger(idade) || idade <= 0 || idade > 120)) return resposta({ sucesso: false, mensagem: "Informe uma idade máxima válida." }, 400);
+      if (idadeMinima !== null && idade !== null && idadeMinima > idade) return resposta({ sucesso: false, mensagem: "A idade mínima não pode ser maior que a idade máxima." }, 400);
       const duplicada = await env.DB.prepare(`
         SELECT id FROM categories WHERE event_id = ? AND lower(name) = lower(?) AND (? = '' OR id <> ?) LIMIT 1
       `).bind(evento, nome, id, id).first();
       if (duplicada) return resposta({ sucesso: false, mensagem: "Já existe uma categoria com este nome neste evento." }, 409);
       if (acao === "criarCategoria") {
         const novoId = `CAT-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
-        await env.DB.prepare(`INSERT INTO categories (id,event_id,name,max_age,required_documents,is_local,participation_type,composition,route_id,active) VALUES (?,?,?,?,?,?,?,?,?,1)`)
-          .bind(novoId, evento, nome, idade, JSON.stringify(docs), local ? 1 : 0, tipoParticipacao, composicao, percursoId || null).run();
-        return resposta({ sucesso: true, dados: { criado: true, id: novoId, nome, idadeMaxima: idade, local, tipoParticipacao, composicao, ativo: true, evento, documentosObrigatorios: docs } });
+        await env.DB.prepare(`INSERT INTO categories (id,event_id,name,min_age,max_age,required_documents,is_local,participation_type,composition,route_id,active) VALUES (?,?,?,?,?,?,?,?,?,?,1)`)
+          .bind(novoId, evento, nome, idadeMinima, idade, JSON.stringify(docs), local ? 1 : 0, tipoParticipacao, composicao, percursoId || null).run();
+        return resposta({ sucesso: true, dados: { criado: true, id: novoId, nome, idadeMinima, idadeMaxima: idade, local, tipoParticipacao, composicao, ativo: true, evento, documentosObrigatorios: docs } });
       }
       if (!id) return resposta({ sucesso: false, mensagem: "Categoria não informada." }, 400);
-      const result = await env.DB.prepare(`UPDATE categories SET name=?, max_age=?, required_documents=?, is_local=?, participation_type=?, composition=?, route_id=? WHERE id=? AND event_id=?`)
-        .bind(nome, idade, JSON.stringify(docs), local ? 1 : 0, tipoParticipacao, composicao, percursoId || null, id, evento).run();
+      const result = await env.DB.prepare(`UPDATE categories SET name=?, min_age=?, max_age=?, required_documents=?, is_local=?, participation_type=?, composition=?, route_id=? WHERE id=? AND event_id=?`)
+        .bind(nome, idadeMinima, idade, JSON.stringify(docs), local ? 1 : 0, tipoParticipacao, composicao, percursoId || null, id, evento).run();
       if (!result.meta?.changes) return resposta({ sucesso: false, mensagem: "Categoria não encontrada para o evento selecionado." }, 404);
-      return resposta({ sucesso: true, dados: { atualizado: true, id, nome, idadeMaxima: idade, local, tipoParticipacao, composicao, evento, documentosObrigatorios: docs } });
+      return resposta({ sucesso: true, dados: { atualizado: true, id, nome, idadeMinima, idadeMaxima: idade, local, tipoParticipacao, composicao, evento, documentosObrigatorios: docs } });
     }
 
     if (acao === "alterarStatusCategoria" || acao === "alterarStatusLote") {
@@ -4498,6 +4521,7 @@ async function consultarStatusPorReferenciaPublica(request, env) {
   }
 }
 async function completarCadastroAtletaDuplaPublico(request, env) {
+  await garantirColunaIdadeMinimaCategorias(env);
   try {
     const body=await request.json().catch(()=>({}));
     const evento=String(body.evento||"").trim().toUpperCase(),cpf=String(body.cpf||"").replace(/\D/g,""),a=body.atleta||{};
@@ -4512,13 +4536,13 @@ async function completarCadastroAtletaDuplaPublico(request, env) {
     const sexo=["M","MASCULINO","HOMEM"].includes(sr)?"MASCULINO":["F","FEMININO","MULHER"].includes(sr)?"FEMININO":"";
     const estado=String(a.estado||a.state||"").trim().toUpperCase(),cidade=String(a.cidade||a.city||"").trim(),pcd=String(a.pcd||"NAO").trim().toUpperCase(),equipe=String(a.equipe||a.team||"").trim();
     if(!nome||!email||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||telefone.replace(/\D/g,"").length<10||!sexo||!estado||!cidade||!/^\d{4}-\d{2}-\d{2}$/.test(nascimento))return resposta({sucesso:false,mensagem:"Preencha todos os dados obrigatórios do Atleta 2."},400);
-    const categoria=await env.DB.prepare("SELECT max_age,required_documents,is_local,composition FROM categories WHERE event_id=? AND lower(name)=lower(?) LIMIT 1").bind(evento,registro.category_name).first();
+    const categoria=await env.DB.prepare("SELECT min_age,max_age,required_documents,is_local,composition FROM categories WHERE event_id=? AND lower(name)=lower(?) LIMIT 1").bind(evento,registro.category_name).first();
     if(!categoria)return resposta({sucesso:false,mensagem:"Não foi possível validar a categoria da dupla."},404);
-    const m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(nascimento),ano=Number(m[1]),mes=Number(m[2]),dia=Number(m[3]),data=new Date(ano,mes-1,dia);
-    if(data.getFullYear()!==ano||data.getMonth()!==mes-1||data.getDate()!==dia||data>Date.now())return resposta({sucesso:false,mensagem:"Informe uma data de nascimento válida."},400);
-    const p=new Intl.DateTimeFormat("en-US",{timeZone:"America/Fortaleza",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date()),hoje={ano:Number(p.find(x=>x.type==="year").value),mes:Number(p.find(x=>x.type==="month").value),dia:Number(p.find(x=>x.type==="day").value)};
-    let idade=hoje.ano-ano;if(hoje.mes<mes||(hoje.mes===mes&&hoje.dia<dia))idade--;
-    if(categoria.max_age!=null&&idade>Number(categoria.max_age))return resposta({sucesso:false,mensagem:"O Atleta 2 não atende ao limite de idade desta categoria."},400);
+    const eventoData=await env.DB.prepare("SELECT event_date FROM events WHERE id=? LIMIT 1").bind(evento).first();
+    const idade=calcularIdadeNaData_(nascimento,eventoData?.event_date);
+    if(idade===null)return resposta({sucesso:false,mensagem:"Informe uma data de nascimento válida, anterior ou igual à data do evento."},400);
+    if(categoria.min_age!=null&&idade<Number(categoria.min_age))return resposta({sucesso:false,mensagem:"O Atleta 2 não atende à idade mínima desta categoria na data do evento."},400);
+    if(categoria.max_age!=null&&idade>Number(categoria.max_age))return resposta({sucesso:false,mensagem:"O Atleta 2 não atende à idade máxima desta categoria na data do evento."},400);
     const parceiro=await env.DB.prepare("SELECT sex,payment_status,amount_cents FROM registrations WHERE event_id=? AND pair_id=? AND id<>? LIMIT 1").bind(evento,registro.pair_id,registro.id).first();
     if(String(parceiro?.payment_status||"").toUpperCase()!=="PAGO")return resposta({sucesso:false,mensagem:"O Atleta 1 precisa realizar o primeiro pagamento antes de você concluir seu cadastro. Aguarde a confirmação e consulte novamente."},409);
     const comp=String(categoria.composition||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase();
@@ -4736,7 +4760,7 @@ async function responderAssistentePublico(request, env) {
     const hojeFortaleza = `${partesHoje.find(p => p.type === "year").value}-${partesHoje.find(p => p.type === "month").value}-${partesHoje.find(p => p.type === "day").value}`;
     const [categoriasResult, percursosResult, loteAtual] = await Promise.all([
       env.DB.prepare(
-        "SELECT c.id, c.name, c.max_age, c.is_local, c.participation_type, c.composition, c.required_documents, c.route_id, r.name AS route_name, r.distance_km AS route_distance_km FROM categories c LEFT JOIN routes r ON r.id = c.route_id AND r.event_id = c.event_id AND r.active = 1 WHERE c.event_id = ? AND c.active = 1 ORDER BY c.name"
+        "SELECT c.id, c.name, c.min_age, c.max_age, c.is_local, c.participation_type, c.composition, c.required_documents, c.route_id, r.name AS route_name, r.distance_km AS route_distance_km FROM categories c LEFT JOIN routes r ON r.id = c.route_id AND r.event_id = c.event_id AND r.active = 1 WHERE c.event_id = ? AND c.active = 1 ORDER BY c.name"
       ).bind(evento).all(),
       env.DB.prepare(
         "SELECT name, distance_km, elevation_m, description FROM routes WHERE event_id = ? AND active = 1 ORDER BY sort_order, name"
@@ -5197,9 +5221,10 @@ export default {
         return resposta({sucesso:true,dados:{evento,percursos}});
       }
       if (url.pathname === "/public/categories" && request.method === "GET") {
+        await garantirColunaIdadeMinimaCategorias(env);
         const evento = String(url.searchParams.get("evento") || "").trim().toUpperCase();
         if (!evento || evento.length > 100) return resposta({ sucesso: false, mensagem: "Evento inválido." }, 400);
-        const eventoAtivo = await env.DB.prepare("SELECT id FROM events WHERE id = ? AND active = 1 LIMIT 1").bind(evento).first();
+        const eventoAtivo = await env.DB.prepare("SELECT id, event_date FROM events WHERE id = ? AND active = 1 LIMIT 1").bind(evento).first();
         if (!eventoAtivo) return resposta({ sucesso: false, mensagem: "Evento não encontrado ou inativo." }, 404);
 
         const partesHoje = new Intl.DateTimeFormat("en-US", {
@@ -5261,6 +5286,7 @@ export default {
             participationType: c.participation_type || "INDIVIDUAL",
             composition: c.composition || "LIVRE",
             isLocal,
+            minAge: c.min_age == null ? null : Number(c.min_age),
             maxAge: c.max_age == null ? null : Number(c.max_age),
             requiredDocuments: (() => {
               const docs = documentosCategoria(c.required_documents);
