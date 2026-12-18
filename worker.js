@@ -5287,7 +5287,6 @@ export default {
             composition: c.composition || "LIVRE",
             isLocal,
             minAge: c.min_age == null ? null : Number(c.min_age),
-            minAge: c.min_age == null ? null : Number(c.min_age),
             maxAge: c.max_age == null ? null : Number(c.max_age),
             requiredDocuments: (() => {
               const docs = documentosCategoria(c.required_documents);
