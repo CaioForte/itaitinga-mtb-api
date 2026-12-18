@@ -3419,8 +3419,22 @@ async function excluirDespesaD1(env, body) {
   if (!Number.isInteger(numero) || numero <= 0) return resposta({ sucesso: false, mensagem: "Número da despesa inválido." }, 400);
 
   try {
-    const atual = await env.DB.prepare("SELECT id FROM expenses WHERE event_id = ? AND expense_number = ? LIMIT 1").bind(evento, numero).first();
+    const atual = await env.DB.prepare("SELECT id, status, amount_cents FROM expenses WHERE event_id = ? AND expense_number = ? LIMIT 1").bind(evento, numero).first();
     if (!atual) return resposta({ sucesso: false, mensagem: "Despesa não encontrada." }, 404);
+
+    const pagamentos = await env.DB.prepare(
+      "SELECT COALESCE(SUM(amount_cents),0) AS total FROM expense_payments WHERE expense_id = ?"
+    ).bind(atual.id).first();
+    const totalPagoCentavos = Number(pagamentos?.total || 0);
+    const statusLegadoPago = String(atual.status || "").trim().toUpperCase() === "PAGO";
+
+    if (totalPagoCentavos > 0 || statusLegadoPago) {
+      return resposta({
+        sucesso: false,
+        mensagem: "Esta despesa possui pagamento registrado e não pode ser excluída."
+      }, 409);
+    }
+
     await env.DB.prepare("DELETE FROM expenses WHERE event_id = ? AND expense_number = ?").bind(evento, numero).run();
     return resposta({ sucesso: true, mensagem: "Despesa excluída com sucesso.", dados: { numero, evento } });
   } catch (erro) {
