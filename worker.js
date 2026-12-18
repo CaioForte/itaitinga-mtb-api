@@ -4125,11 +4125,11 @@ async function listarAnexosDespesaViaDrive(env, body) {
   const numero = Number(body.numero || 0);
   if (!evento || evento.length > 100 || !Number.isSafeInteger(numero) || numero < 1) return resposta({sucesso:false,mensagem:"Despesa inválida."},400);
   if (!(await acessoEventoPermitido(admin, evento, env))) return resposta({sucesso:false,mensagem:"Você não possui acesso a este evento ou ele está inativo."},403);
-  const despesa = await env.DB.prepare("SELECT id FROM expenses WHERE event_id=? AND expense_number=? LIMIT 1").bind(evento, numero).first();
+  const despesa = await env.DB.prepare("SELECT id, expense_number FROM expenses WHERE event_id=? AND expense_number=? LIMIT 1").bind(evento, numero).first();
   if (!despesa) return resposta({sucesso:false,mensagem:"Despesa não encontrada."},404);
   if (!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET) return resposta({sucesso:false,mensagem:"Integração segura com Google Drive não configurada no Worker."},500);
   try {
-    const upstream = await fetch(env.GAS_WEBAPP_URL, { method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"}, body:JSON.stringify({action:"listExpenseAttachmentsWorker",internalSecret:env.GAS_UPLOAD_SECRET,evento,numero}), redirect:"follow" });
+    const upstream = await fetch(env.GAS_WEBAPP_URL, { method:"POST", headers:{"Content-Type":"text/plain;charset=utf-8"}, body:JSON.stringify({action:"listExpenseAttachmentsWorker",internalSecret:env.GAS_UPLOAD_SECRET,evento,numero:despesa.expense_number}), redirect:"follow" });
     const raw = await upstream.text();
     let result;
     try { result = JSON.parse(raw); } catch (_) { return resposta({sucesso:false,mensagem:"O Google Apps Script retornou uma resposta inválida."},502); }
