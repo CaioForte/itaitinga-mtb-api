@@ -1789,7 +1789,7 @@ async function cadastrarInscricaoD1(request, env) {
       }, 400);
     }
 
-    if (isPublic && !atleta.sexo) {
+    if (isPublic && (!categoriaDupla || atleta.indice === 1) && !atleta.sexo) {
       return resposta({ sucesso: false, mensagem: `Informe o sexo do atleta ${atleta.indice}.` }, 400);
     }
   }
