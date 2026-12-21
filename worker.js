@@ -2300,7 +2300,7 @@ async function cadastrarInscricaoD1(request, env) {
               nome: atleta.nome,
               numeroInscricao: atleta.numeroInscricao,
               numeroPlaca: atleta.numeroPlaca,
-              ...(index === 0 ? { cpf: atleta.cpf } : {}),
+              ...(categoriaDupla && index === 0 ? { cpf: atleta.cpf } : {}),
               codigoAcesso: atleta.codigoAcesso
             }))
           : registros,
