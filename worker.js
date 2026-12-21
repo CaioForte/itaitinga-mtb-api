@@ -4905,43 +4905,9 @@ function adicionarServerTimingDiagnostico(response, etapas) {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
-async function verificarTurnstilePublico(request, env) {
-  const secret = String(env.TURNSTILE_SECRET_KEY || "").trim();
-  if (!secret) {
-    return resposta({ sucesso: false, mensagem: "A verificação anti-robô está temporariamente indisponível. Tente novamente em instantes." }, 503);
-  }
-
-  const body = await request.clone().json().catch(() => ({}));
-  const token = String(body.turnstileToken || "").trim();
-  if (!token || token.length > 2048) {
-    return resposta({ sucesso: false, mensagem: "Confirme a verificação de segurança para continuar." }, 403);
-  }
-
-  try {
-    const form = new URLSearchParams();
-    form.set("secret", secret);
-    form.set("response", token);
-    const ip = request.headers.get("CF-Connecting-IP");
-    if (ip) form.set("remoteip", ip);
-
-    const verificacao = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: form.toString()
-    });
-    const resultado = await verificacao.json().catch(() => ({}));
-    const hostname = String(resultado.hostname || "").toLowerCase();
-    const action = String(resultado.action || "");
-    if (!verificacao.ok || resultado.success !== true ||
-        hostname !== "itaitinga-mtb-inscricoes.pages.dev" ||
-        action !== "public_api") {
-      return resposta({ sucesso: false, mensagem: "A verificação de segurança expirou ou não foi concluída. Tente novamente." }, 403);
-    }
-    return null;
-  } catch (erro) {
-    console.error("ERRO AO VALIDAR TURNSTILE:", erro?.message || String(erro));
-    return resposta({ sucesso: false, mensagem: "Não foi possível validar a verificação de segurança. Tente novamente." }, 503);
-  }
+async function verificarTurnstilePublico() {
+  // Turnstile desativado temporariamente. Os limites de requisição continuam ativos.
+  return null;
 }
 
 async function verificarLimiteApiPublica(request, env, rota, limite, janelaMs, bloqueioMs) {
