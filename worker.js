@@ -4551,7 +4551,7 @@ async function completarCadastroAtletaDuplaPublico(request, env) {
     const evento=String(body.evento||"").trim().toUpperCase(),cpf=String(body.cpf||"").replace(/\D/g,""),codigoAcesso=String(body.codigoAcesso||"").trim(),a=body.atleta||{};
     if(!evento||evento.length>100||!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf)||!codigoAcesso)return resposta({sucesso:false,mensagem:"Informe o evento, CPF e código de acesso válidos."},400);
     const registro=await env.DB.prepare("SELECT * FROM registrations WHERE event_id=? AND cpf_normalized=? AND pair_id IS NOT NULL LIMIT 1").bind(evento,cpf).first();
-    if(!registro||!(await validarCodigoAcessoRegistro(registro,codigoAcesso)))return resposta({sucesso:false,mensagem:"Não encontramos cadastro de dupla pendente para este CPF e código de acesso."},404);
+    if(!registro||!(await validarCodigoAcessoRegistro(registro,codigoAcesso)))return resposta({sucesso:false,mensagem:"Não localizamos a inscrição com esses dados. Confira o CPF e o código; se perdeu o código ou sua inscrição é anterior a esta proteção, entre em contato com a organização."},404);
     if(String(registro.registration_number||"").endsWith("-1"))return resposta({sucesso:false,mensagem:"Consulte usando o CPF do Atleta 2 para completar os dados dele."},400);
     if(body.privacyPolicyAccepted!==true||body.privacyPolicyVersion!==PRIVACY_POLICY_VERSION)return resposta({sucesso:false,mensagem:"Leia a Política de Privacidade e confirme sua ciência para concluir seu cadastro."},400);
     if(registro.email&&registro.birth_date&&registro.sex&&registro.phone&&registro.state&&registro.city)return resposta({sucesso:false,mensagem:"O cadastro deste atleta já foi concluído."},409);
@@ -5107,7 +5107,7 @@ async function consultarInscricaoPublica(request, env) {
     const eventoPeriodo=await env.DB.prepare("SELECT start_date,registration_end_date FROM events WHERE id=? LIMIT 1").bind(evento).first();
     const periodo=obterPeriodoInscricoes(eventoPeriodo);
     const atleta=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
-    if(!atleta||!(await validarCodigoAcessoRegistro(atleta,codigoAcesso)))return resposta({sucesso:false,mensagem:"Não encontramos uma inscrição para este CPF e código de acesso neste evento."},404);
+    if(!atleta||!(await validarCodigoAcessoRegistro(atleta,codigoAcesso)))return resposta({sucesso:false,mensagem:"Não localizamos a inscrição com esses dados. Confira o CPF e o código; se perdeu o código ou sua inscrição é anterior a esta proteção, entre em contato com a organização."},404);
     let registros=[atleta];
     if(atleta.pair_id){
       const dupla=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu FROM registrations WHERE event_id=? AND pair_id=? ORDER BY registration_number").bind(evento,atleta.pair_id).all();
