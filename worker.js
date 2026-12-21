@@ -2295,7 +2295,15 @@ async function cadastrarInscricaoD1(request, env) {
         ids: isPublic ? undefined : registros.map(a => a.id),
         numeroInscricao: registros[0].numeroInscricao,
         numeroPlaca: registros[0].numeroPlaca,
-        atletas: isPublic ? registros.map(({id,...atleta}) => atleta) : registros,
+        atletas: isPublic
+          ? registros.map((atleta,index) => ({
+              nome: atleta.nome,
+              numeroInscricao: atleta.numeroInscricao,
+              numeroPlaca: atleta.numeroPlaca,
+              ...(index === 0 ? { cpf: atleta.cpf } : {}),
+              codigoAcesso: atleta.codigoAcesso
+            }))
+          : registros,
         categoria: categoria.name,
         categoriaLocal,
         lote: loteAplicado,
