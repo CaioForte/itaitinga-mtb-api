@@ -4507,16 +4507,14 @@ async function consultarStatusPorReferenciaPublica(request, env) {
       return resposta({ sucesso: false, mensagem: "Referência de inscrição inválida." }, 400);
     }
     const atleta = await env.DB.prepare(`
-      SELECT id, registration_number, plate_number, name, category_name,
-             payment_status, registration_status, amount_cents, pair_id
+      SELECT id, category_name, payment_status, registration_status, amount_cents, pair_id
       FROM registrations WHERE event_id = ? AND id = ? LIMIT 1
     `).bind(evento, ref).first();
     if (!atleta) return resposta({ sucesso: false, mensagem: "Não localizamos esta inscrição." }, 404);
     let registros = [atleta];
     if (atleta.pair_id) {
       const dupla = await env.DB.prepare(`
-        SELECT id, registration_number, plate_number, name, category_name,
-               payment_status, registration_status, amount_cents, pair_id
+        SELECT id, payment_status, registration_status, amount_cents, pair_id
         FROM registrations WHERE event_id = ? AND pair_id = ? ORDER BY registration_number
       `).bind(evento, atleta.pair_id).all();
       if (dupla.results?.length) registros = dupla.results;
@@ -4538,13 +4536,7 @@ async function consultarStatusPorReferenciaPublica(request, env) {
       statusInscricaoAtleta,
       pagamentoDupla,
       statusInscricaoDupla,
-      atletas: registros.map(item => ({
-        nome: item.name || "",
-        numeroInscricao: item.registration_number || "",
-        numeroPlaca: item.plate_number == null ? "" : String(item.plate_number),
-        pagamento: item.payment_status || "",
-        statusInscricao: item.registration_status || ""
-      }))
+      atletas: []
     }});
   } catch (erro) {
     console.error("ERRO NA CONSULTA DE STATUS POR REFERÊNCIA:", erro?.message || String(erro));
