@@ -1617,6 +1617,27 @@ async function uploadDocumentoInscricaoDrive(env, body, numero) {
 
 
 let colunaIdadeMinimaCategoriasPromise = null;
+let colunaCodigoAcessoPromise = null;
+async function garantirColunaCodigoAcesso(env) {
+  if (!colunaCodigoAcessoPromise) {
+    colunaCodigoAcessoPromise = (async () => {
+      const cols = await env.DB.prepare("PRAGMA table_info(registrations)").all();
+      if (!(cols.results || []).some(x => x.name === "access_token_hash")) {
+        try { await env.DB.prepare("ALTER TABLE registrations ADD COLUMN access_token_hash TEXT").run(); }
+        catch (e) {
+          const check = await env.DB.prepare("PRAGMA table_info(registrations)").all();
+          if (!(check.results || []).some(x => x.name === "access_token_hash")) throw e;
+        }
+      }
+    })().catch(e => { colunaCodigoAcessoPromise = null; throw e; });
+  }
+  return colunaCodigoAcessoPromise;
+}
+async function validarCodigoAcessoRegistro(registro, codigo) {
+  const valor = String(codigo || "").trim();
+  if (!registro?.access_token_hash || !/^[a-f0-9]{64}$/i.test(valor)) return false;
+  return compararHashes(String(registro.access_token_hash), await gerarHashToken(valor));
+}
 async function garantirColunaIdadeMinimaCategorias(env) {
   if (!colunaIdadeMinimaCategoriasPromise) {
     colunaIdadeMinimaCategoriasPromise = (async () => {
@@ -1640,6 +1661,7 @@ function calcularIdadeNaData_(nascimento, referencia) {
 }
 async function cadastrarInscricaoD1(request, env) {
   await garantirColunaIdadeMinimaCategorias(env);
+  await garantirColunaCodigoAcesso(env);
   const body = await request.json();
   const isPublic = new URL(request.url).pathname === "/public/registrations";
   const admin = isPublic ? null : await validarSessao(body.token, env);
@@ -2101,6 +2123,8 @@ async function cadastrarInscricaoD1(request, env) {
         ? `${numeroPlacaBase}-${atleta.indice}`
         : String(numeroPlacaBase);
       const id = `REG-${crypto.randomUUID().toUpperCase()}`;
+      const codigoAcesso = isPublic ? bytesParaHex(crypto.getRandomValues(new Uint8Array(32))) : "";
+      const codigoAcessoHash = codigoAcesso ? await gerarHashToken(codigoAcesso) : null;
 
       // O valor integral fica apenas no primeiro atleta para não duplicar
       // a arrecadação nas consultas financeiras existentes.
@@ -2112,8 +2136,8 @@ async function cadastrarInscricaoD1(request, env) {
           id,registration_number,plate_number,event_id,category_id,batch_id,
           name,cpf,cpf_normalized,email,phone,birth_date,state,city,pcd,team,
           category_name,payment_status,registration_status,amount_cents,is_courtesy,
-          notes,created_by,pair_id,sex
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+          notes,created_by,pair_id,sex,access_token_hash
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       `).bind(
         id,
         numeroInscricao,
@@ -2139,7 +2163,8 @@ async function cadastrarInscricaoD1(request, env) {
         observacao,
         admin?.email || "SITE_PUBLICO",
         pairId,
-        atleta.sexo || null
+        atleta.sexo || null,
+        codigoAcessoHash
       ).run();
 
       idsCriados.push(id);
@@ -2159,7 +2184,7 @@ async function cadastrarInscricaoD1(request, env) {
       if (isPublic && categoriaDupla && atleta.indice === 2) {
         registros.push({
           id,numeroInscricao,numeroPlaca,nome:atleta.nome,cpf:atleta.cpfOriginal,
-          email:"",telefone:"",sexo:"",valor:0,arquivos:[]
+          email:"",telefone:"",sexo:"",valor:0,arquivos:[],codigoAcesso
         });
         continue;
       }
@@ -2207,7 +2232,8 @@ async function cadastrarInscricaoD1(request, env) {
         telefone: atleta.telefone,
         sexo: atleta.sexo,
         valor: valorAtleta / 100,
-        arquivos
+        arquivos,
+        codigoAcesso
       });
     }
 
@@ -2413,18 +2439,20 @@ async function criarCheckoutInfinitePayWorker(env, dados) {
 
 async function escolherPagamentoDuplaPublico(request, env) {
   try {
+    await garantirColunaCodigoAcesso(env);
     const body=await request.json().catch(()=>({}));
     const evento=String(body.evento||"").trim().toUpperCase();
-    const id=String(body.id||"").trim();
+    const cpf=String(body.cpf||"").replace(/\D/g,"");
+    const codigoAcesso=String(body.codigoAcesso||"").trim();
     const opcao=String(body.opcao||"").trim().toUpperCase();
-    if(!evento||evento.length>100||!id||!["INTEGRAL","PARTE"].includes(opcao))
+    if(!evento||evento.length>100||!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf)||!codigoAcesso||!["INTEGRAL","PARTE"].includes(opcao))
       return resposta({sucesso:false,mensagem:"Informe a opção de pagamento da dupla."},400);
     const eventoPeriodo=await env.DB.prepare("SELECT id,start_date,registration_end_date FROM events WHERE id=? AND active=1 LIMIT 1").bind(evento).first();
     if(!eventoPeriodo)return resposta({sucesso:false,mensagem:"Evento não encontrado ou inativo."},404);
     const periodo=obterPeriodoInscricoes(eventoPeriodo);
     if(!periodo.aberto)return resposta({sucesso:false,mensagem:periodo.aguardandoAbertura?"As inscrições ainda não foram abertas.":"O período de inscrições foi encerrado. Não é possível iniciar um pagamento."},403);
-    const atleta1=await env.DB.prepare("SELECT id,registration_number,event_id,name,email,phone,amount_cents,payment_status,checkout_url,order_nsu,pair_id FROM registrations WHERE event_id=? AND id=? LIMIT 1").bind(evento,id).first();
-    if(!atleta1||!atleta1.pair_id||!String(atleta1.registration_number||"").endsWith("-1"))
+    const atleta1=await env.DB.prepare("SELECT id,registration_number,event_id,name,email,phone,amount_cents,payment_status,checkout_url,order_nsu,pair_id,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
+    if(!atleta1||!(await validarCodigoAcessoRegistro(atleta1,codigoAcesso))||!atleta1.pair_id||!String(atleta1.registration_number||"").endsWith("-1"))
       return resposta({sucesso:false,mensagem:"Não foi localizada a inscrição do Atleta 1 desta dupla."},404);
     const grupo=await env.DB.prepare("SELECT id,registration_number,event_id,name,email,phone,amount_cents,payment_status,checkout_url,order_nsu,pair_id FROM registrations WHERE event_id=? AND pair_id=? ORDER BY registration_number").bind(evento,atleta1.pair_id).all();
     const atletas=grupo.results||[];
@@ -4525,12 +4553,13 @@ async function consultarStatusPorReferenciaPublica(request, env) {
 }
 async function completarCadastroAtletaDuplaPublico(request, env) {
   await garantirColunaIdadeMinimaCategorias(env);
+  await garantirColunaCodigoAcesso(env);
   try {
     const body=await request.json().catch(()=>({}));
-    const evento=String(body.evento||"").trim().toUpperCase(),cpf=String(body.cpf||"").replace(/\D/g,""),a=body.atleta||{};
-    if(!evento||evento.length>100||!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf))return resposta({sucesso:false,mensagem:"Informe um evento e CPF válidos."},400);
+    const evento=String(body.evento||"").trim().toUpperCase(),cpf=String(body.cpf||"").replace(/\D/g,""),codigoAcesso=String(body.codigoAcesso||"").trim(),a=body.atleta||{};
+    if(!evento||evento.length>100||!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf)||!codigoAcesso)return resposta({sucesso:false,mensagem:"Informe o evento, CPF e código de acesso válidos."},400);
     const registro=await env.DB.prepare("SELECT * FROM registrations WHERE event_id=? AND cpf_normalized=? AND pair_id IS NOT NULL LIMIT 1").bind(evento,cpf).first();
-    if(!registro)return resposta({sucesso:false,mensagem:"Não encontramos cadastro de dupla pendente para este CPF."},404);
+    if(!registro||!(await validarCodigoAcessoRegistro(registro,codigoAcesso)))return resposta({sucesso:false,mensagem:"Não encontramos cadastro de dupla pendente para este CPF e código de acesso."},404);
     if(String(registro.registration_number||"").endsWith("-1"))return resposta({sucesso:false,mensagem:"Consulte usando o CPF do Atleta 2 para completar os dados dele."},400);
     if(body.privacyPolicyAccepted!==true||body.privacyPolicyVersion!==PRIVACY_POLICY_VERSION)return resposta({sucesso:false,mensagem:"Leia a Política de Privacidade e confirme sua ciência para concluir seu cadastro."},400);
     if(registro.email&&registro.birth_date&&registro.sex&&registro.phone&&registro.state&&registro.city)return resposta({sucesso:false,mensagem:"O cadastro deste atleta já foi concluído."},409);
@@ -5078,14 +5107,15 @@ async function verificarLimiteConsultaCpf(request, env) {
 
 async function consultarInscricaoPublica(request, env) {
   try {
+    await garantirColunaCodigoAcesso(env);
     const body=await request.json().catch(()=>({}));
-    const evento=String(body.evento||"").trim().toUpperCase(),cpf=String(body.cpf||"").replace(/\D/g,"");
+    const evento=String(body.evento||"").trim().toUpperCase(),cpf=String(body.cpf||"").replace(/\D/g,""),codigoAcesso=String(body.codigoAcesso||"").trim();
     if(!evento||evento.length>100)return resposta({sucesso:false,mensagem:"Evento inválido."},400);
-    if(!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf))return resposta({sucesso:false,mensagem:"Informe um CPF válido com 11 números."},400);
+    if(!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf)||!codigoAcesso)return resposta({sucesso:false,mensagem:"Informe um CPF e código de acesso válidos."},400);
     const eventoPeriodo=await env.DB.prepare("SELECT start_date,registration_end_date FROM events WHERE id=? LIMIT 1").bind(evento).first();
     const periodo=obterPeriodoInscricoes(eventoPeriodo);
-    const atleta=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
-    if(!atleta)return resposta({sucesso:false,mensagem:"Não encontramos uma inscrição para este CPF neste evento."},404);
+    const atleta=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
+    if(!atleta||!(await validarCodigoAcessoRegistro(atleta,codigoAcesso)))return resposta({sucesso:false,mensagem:"Não encontramos uma inscrição para este CPF e código de acesso neste evento."},404);
     let registros=[atleta];
     if(atleta.pair_id){
       const dupla=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu FROM registrations WHERE event_id=? AND pair_id=? ORDER BY registration_number").bind(evento,atleta.pair_id).all();
@@ -5123,13 +5153,13 @@ async function consultarInscricaoPublica(request, env) {
       statusInscricao:atleta.pair_id?(duplaCompleta?"CONFIRMADO":"PENDENTE"):(atleta.registration_status||""),duplaCompleta,
       checkoutUrl:periodo.aberto&&String(checkoutAtleta.checkout_url||"").startsWith("https://checkout.infinitepay.io/")?checkoutAtleta.checkout_url:"",
       periodoInscricaoAberto:periodo.aberto,inscricoesEncerradas:periodo.encerrado,
-      atletaConsultadoId:atleta.id,atletaConsultadoNumero:atleta.registration_number,isAtleta2,cadastroCompleto,
+      atletaConsultadoNumero:atleta.registration_number,isAtleta2,cadastroCompleto,
       precisaCompletarCadastro:isAtleta2&&!cadastroCompleto,aguardandoPagamentoAtleta1:isAtleta2&&!pagamentoAtleta1Confirmado,pagamentoAtleta1:principal.payment_status||"",pagamentoIndividual,
       opcaoPagamentoSelecionada:Boolean(principal.order_nsu||principal.checkout_url),
       opcaoPagamentoAlteravel:Boolean(principal.order_nsu&&!/(?:DUPLA|A1)$/.test(String(principal.order_nsu||""))),
       valorTotalDupla,
       documentosObrigatorios:docs,
-      atletas:registros.map(item=>({nome:item.name||"",numeroInscricao:item.registration_number||"",numeroPlaca:item.plate_number==null?"":String(item.plate_number),pagamento:item.payment_status||"",statusInscricao:item.registration_status||""}))
+      atletas:[{nome:atleta.name||"",numeroInscricao:atleta.registration_number||"",numeroPlaca:atleta.plate_number==null?"":String(atleta.plate_number),pagamento:atleta.payment_status||"",statusInscricao:atleta.registration_status||""}]
     }});
   }catch(erro){console.error("ERRO NA CONSULTA PÚBLICA:",erro?.message||String(erro));return resposta({sucesso:false,mensagem:"Não foi possível consultar a inscrição. Tente novamente."},500);}
 }
