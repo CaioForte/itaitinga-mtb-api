@@ -4727,7 +4727,7 @@ async function responderAssistentePublico(request, env) {
     }
 
     // Dados pessoais nunca devem ser enviados ao modelo. A consulta de inscrição
-    // continua no fluxo próprio, protegido por Turnstile e limitação de tentativas.
+    // continua no fluxo próprio, protegido por limitação de tentativas.
     const contemDocumento = /(?:\b\d{11}\b|\b\d{3}[.\s]?\d{3}[.\s]?\d{3}[-\s]?\d{2}\b)/.test(mensagem);
     const contemContatoPessoal = /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:\+?55\s*)?(?:\(?\d{2}\)?\s*)?9?\d{4}[-\s]?\d{4}/i.test(mensagem);
     // Só desvia para a consulta protegida quando há intenção clara de consultar
@@ -4903,11 +4903,6 @@ function adicionarServerTimingDiagnostico(response, etapas) {
     .join(", ");
   if (metricas) headers.set("Server-Timing", metricas);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
-}
-
-async function verificarTurnstilePublico() {
-  // Turnstile desativado temporariamente. Os limites de requisição continuam ativos.
-  return null;
 }
 
 async function verificarLimiteApiPublica(request, env, rota, limite, janelaMs, bloqueioMs) {
@@ -5167,8 +5162,6 @@ export default {
       try {
 
       if (url.pathname === "/public/assistant" && request.method === "POST") {
-        const verificacaoTurnstile = await verificarTurnstilePublico(request, env);
-        if (verificacaoTurnstile) return verificacaoTurnstile;
         const limiteAssistente = await verificarLimiteApiPublica(request, env, "assistant-chat", 12, 60000, 300000);
         if (limiteAssistente) return limiteAssistente;
         return await responderAssistentePublico(request, env);
@@ -5371,9 +5364,6 @@ export default {
       if (url.pathname === "/public/registration-check" && request.method === "POST") {
         const tempos = {};
         let inicio = performance.now();
-        const verificacaoTurnstile = await verificarTurnstilePublico(request, env);
-        tempos.turnstile = performance.now() - inicio;
-        if (verificacaoTurnstile) return adicionarServerTimingDiagnostico(verificacaoTurnstile, tempos);
         inicio = performance.now();
         const limitePublico = await verificarLimiteApiPublica(request, env, "registration-check", 8, 60000, 300000);
         tempos.rate_limit = performance.now() - inicio;
@@ -5387,9 +5377,6 @@ export default {
       if (url.pathname === "/public/registration-lookup" && request.method === "POST") {
         const tempos = {};
         let inicio = performance.now();
-        const verificacaoTurnstile = await verificarTurnstilePublico(request, env);
-        tempos.turnstile = performance.now() - inicio;
-        if (verificacaoTurnstile) return adicionarServerTimingDiagnostico(verificacaoTurnstile, tempos);
         inicio = performance.now();
         const limiteConsulta = await verificarLimiteConsultaCpf(request, env);
         tempos.rate_limit = performance.now() - inicio;
@@ -5401,23 +5388,17 @@ export default {
       }
 
       if (url.pathname === "/public/registration-payment-option" && request.method === "POST") {
-        const verificacaoTurnstile = await verificarTurnstilePublico(request, env);
-        if (verificacaoTurnstile) return verificacaoTurnstile;
         const limitePublico = await verificarLimiteApiPublica(request, env, "registration-payment-option", 8, 300000, 600000);
         if (limitePublico) return limitePublico;
         return await escolherPagamentoDuplaPublico(request, env);
       }
       if (url.pathname === "/public/registration-complete" && request.method === "POST") {
-        const verificacaoTurnstile = await verificarTurnstilePublico(request, env);
-        if (verificacaoTurnstile) return verificacaoTurnstile;
         const limitePublico = await verificarLimiteApiPublica(request, env, "registration-complete", 8, 600000, 600000);
         if (limitePublico) return limitePublico;
         return await completarCadastroAtletaDuplaPublico(request, env);
       }
 
       if (url.pathname === "/public/registration-status" && request.method === "POST") {
-        const verificacaoTurnstile = await verificarTurnstilePublico(request, env);
-        if (verificacaoTurnstile) return verificacaoTurnstile;
         const limitePublico = await verificarLimiteApiPublica(request, env, "registration-status", 20, 300000, 300000);
         if (limitePublico) return limitePublico;
         return await consultarStatusPorReferenciaPublica(request, env);
@@ -5426,9 +5407,6 @@ export default {
       if (url.pathname === "/public/registrations" && request.method === "POST") {
         const tempos = {};
         let inicio = performance.now();
-        const verificacaoTurnstile = await verificarTurnstilePublico(request, env);
-        tempos.turnstile = performance.now() - inicio;
-        if (verificacaoTurnstile) return adicionarServerTimingDiagnostico(verificacaoTurnstile, tempos);
         inicio = performance.now();
         const limitePublico = await verificarLimiteApiPublica(request, env, "registrations", 5, 600000, 900000);
         tempos.rate_limit = performance.now() - inicio;
