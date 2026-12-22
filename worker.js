@@ -3198,7 +3198,9 @@ async function editarInscricaoD1(request, env) {
       nome, cpf, cpf, email, telefone,
       dataNascimento || null, sexo || null, estado || null, cidade || null, pcd || null, equipe || null,
       categoriaExiste.id, categoria,
-      cortesiaSolicitada ? 0 : (precisaRecalcularPreco ? valorRestauradoCentavos : Math.round(valor * 100)),
+      cortesiaSolicitada ? 0 : (atual.pair_id
+        ? (removendoCortesia ? valorRestauradoCentavos : Number(atual.amount_cents || 0))
+        : (precisaRecalcularPreco ? valorRestauradoCentavos : Math.round(valor * 100))),
       cortesiaSolicitada ? 1 : 0,
       observacao,
       cortesiaSolicitada ? 1 : 0,
@@ -3221,8 +3223,11 @@ async function editarInscricaoD1(request, env) {
         UPDATE registrations
         SET amount_cents = CASE
               WHEN ? = 1 THEN 0
-              WHEN registration_number LIKE '%-1' THEN ?
-              ELSE 0
+              WHEN ? = 1 THEN CASE
+                WHEN registration_number LIKE '%-1' THEN ?
+                ELSE 0
+              END
+              ELSE amount_cents
             END,
             is_courtesy = ?,
             payment_status = CASE
@@ -3255,7 +3260,8 @@ async function editarInscricaoD1(request, env) {
         WHERE event_id = ? AND pair_id = ?
       `).bind(
         cortesiaSolicitada ? 1 : 0,
-        removendoCortesia ? valorRestauradoCentavos : Math.round(valor * 100),
+        removendoCortesia ? 1 : 0,
+        valorRestauradoCentavos,
         cortesiaSolicitada ? 1 : 0,
         cortesiaSolicitada ? 1 : 0,
         removendoCortesia ? 1 : 0,
@@ -3309,8 +3315,8 @@ async function obterDetalheInscricao(request, env) {
   const docsResult = await env.DB.prepare(`SELECT file_name, object_key, content_type FROM registration_documents WHERE registration_id=? ORDER BY created_at`).bind(item.id).all();
   const arquivos = (docsResult.results || []).filter(d => String(d.object_key || "").startsWith("drive:")).map(d => ({ nome:d.file_name, fileId:String(d.object_key).slice(6), mimeType:d.content_type || "application/octet-stream", viaWorker:true }));
   const descontoGrupo = item.pair_id
-    ? await env.DB.prepare("SELECT COALESCE(SUM(amount_cents),0) AS total FROM registrations WHERE event_id=? AND pair_id=?").bind(evento,item.pair_id).first()
-    : {total:item.amount_cents || 0};
+    ? await env.DB.prepare("SELECT COALESCE(SUM(amount_cents),0) AS total, MAX(CASE WHEN TRIM(COALESCE(checkout_url,''))<>'' THEN checkout_url END) AS checkout_url FROM registrations WHERE event_id=? AND pair_id=?").bind(evento,item.pair_id).first()
+    : {total:item.amount_cents || 0, checkout_url:item.checkout_url || ""};
   const historicoDescontos = await env.DB.prepare(
     "SELECT id,discount_type,input_value,reason,amount_before_cents,discount_cents,amount_after_cents,admin_name,created_at FROM registration_discount_history WHERE event_id=? AND ((pair_id IS NOT NULL AND pair_id=?) OR (pair_id IS NULL AND registration_id=?)) ORDER BY created_at DESC,id DESC"
   ).bind(evento,item.pair_id || "",item.id).all();
@@ -3330,7 +3336,7 @@ async function obterDetalheInscricao(request, env) {
     dataInscricao: item.created_at || "", observacao: item.notes || "",
     orderNsu: item.order_nsu || "", formaPagamento: item.payment_method || "",
     transactionNsu: item.transaction_nsu || "", receiptUrl: item.payment_proof_key || "", comprovanteUrl: item.payment_proof_key || "",
-    dataPagamento: item.payment_date || "", checkoutUrl: item.checkout_url || "",
+    dataPagamento: item.payment_date || "", checkoutUrl: descontoGrupo?.checkout_url || item.checkout_url || "",
     dataNascimento: item.birth_date || "", estado: item.state || "", cidade: item.city || "",
     pcd: item.pcd || "", equipe: item.team || "", evento: item.event_id,
 sexo: item.sex || "",
