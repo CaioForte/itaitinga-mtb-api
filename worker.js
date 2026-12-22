@@ -5125,22 +5125,30 @@ async function consultarInscricaoPublica(request, env) {
         ).bind(evento,atleta.pair_id).all();
         const grupo=membros.results||[];
         const membrosComValor=grupo.filter(x=>Number(x.amount_cents||0)>0);
-        // Pagamento integral: somente um atleta possui valor e o checkout fica nele.
-        // Pagamento dividido: cada atleta possui seu próprio checkout.
-        if(membrosComValor.length===1){
+        // Se já existe checkout, ele é a fonte mais confiável para identificar
+        // qual integrante concentra o pagamento (inclusive pagamento integral).
+        const membroComCheckout=grupo.find(x=>String(x.checkout_url||"").trim());
+        if(membroComCheckout){
+          membroPagamento=membroComCheckout;
+        }else if(membrosComValor.length===1){
           membroPagamento=membrosComValor[0];
         }else if(membrosComValor.length>1){
           membroPagamento=grupo.find(x=>String(x.registration_number||"")===String(atleta.registration_number||""))||atleta;
         }
         pagamentoResumo=membrosComValor.length
-          ? (membrosComValor.every(x=>String(x.payment_status||"").toUpperCase()==="PAGO")?"PAGO":(String(membroPagamento.payment_status||"")||"PENDENTE"))
+          ? (membrosComValor.every(x=>String(x.payment_status||"").trim().toUpperCase()==="PAGO")?"PAGO":(String(membroPagamento.payment_status||"").trim()||"PENDENTE"))
           : String(atleta.payment_status||"");
       }
       const checkoutExistente = String(membroPagamento.checkout_url||"").trim();
+      let checkoutHostValido=false;
+      try{
+        const checkoutUrlObj=new URL(checkoutExistente);
+        checkoutHostValido=checkoutUrlObj.protocol==="https:"&&
+          (checkoutUrlObj.hostname==="infinitepay.io"||checkoutUrlObj.hostname.endsWith(".infinitepay.io"));
+      }catch(_){}
       const checkoutBasico = String(membroPagamento.payment_status||"").trim().toUpperCase()==="PENDENTE"
-        && Number(membroPagamento.amount_cents||0)>0
         && periodo.aberto
-        && /^https:\/\/checkout\.infinitepay\.io\//i.test(checkoutExistente)
+        && checkoutHostValido
           ? checkoutExistente
           : "";
       return resposta({sucesso:true,dados:{
