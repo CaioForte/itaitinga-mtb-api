@@ -3062,8 +3062,9 @@ async function editarInscricaoD1(request, env) {
   const categoria = String(body.categoria || "").trim();
   const observacao = String(body.observacao || "").trim();
   const cortesiaSolicitada = body.cortesia === true || String(body.cortesia || "").toLowerCase() === "true";
-  const valorTexto = String(body.valor ?? "").trim().replace(",", ".");
-  const valor = Number(valorTexto);
+  const valorInformado = body.valor !== undefined && body.valor !== null && String(body.valor).trim() !== "";
+  const valorTexto = valorInformado ? String(body.valor).trim().replace(",", ".") : "";
+  const valor = valorInformado ? Number(valorTexto) : null;
 
   if (!evento || evento.length > 100 || !identificador) return resposta({ sucesso: false, mensagem: "Evento ou inscrição inválidos." }, 400);
   if (!(await acessoEventoPermitido(admin, evento, env))) return resposta({ sucesso: false, mensagem: "Você não possui acesso a este evento." }, 403);
@@ -3078,7 +3079,7 @@ async function editarInscricaoD1(request, env) {
   if (estado && !/^[A-Z]{2}$/.test(estado)) return resposta({ sucesso: false, mensagem: "Informe uma UF válida com duas letras." }, 400);
   if (cidade.length > 120 || pcd.length > 80 || equipe.length > 120) return resposta({ sucesso: false, mensagem: "Cidade, PCD ou equipe excede o limite permitido." }, 400);
   if (!categoria || categoria.length > 160) return resposta({ sucesso: false, mensagem: "Selecione uma categoria válida." }, 400);
-  if (!Number.isFinite(valor) || valor < 0 || valor > 999999999) return resposta({ sucesso: false, mensagem: "Informe um valor válido para a inscrição." }, 400);
+  if (valorInformado && (!Number.isFinite(valor) || valor < 0 || valor > 999999999)) return resposta({ sucesso: false, mensagem: "Informe um valor válido para a inscrição." }, 400);
   if (observacao.length > 2000) return resposta({ sucesso: false, mensagem: "A observação deve ter até 2.000 caracteres." }, 400);
 
   const atual = await env.DB.prepare(`
@@ -3133,7 +3134,9 @@ async function editarInscricaoD1(request, env) {
     // Recalcula o preço quando a categoria muda ou quando uma cortesia é retirada.
     // Usa o lote associado à inscrição; para registros antigos sem batch_id,
     // recupera o lote vigente na data original da inscrição.
-    let valorRestauradoCentavos = Math.round(valor * 100);
+    // Sem valor no payload significa edição exclusivamente cadastral:
+    // preservar o valor já salvo, nunca converter campo ausente em zero.
+    let valorRestauradoCentavos = valorInformado ? Math.round(valor * 100) : Number(atual.amount_cents || 0);
     const categoriaMudou = String(atual.category_id || "") !== String(categoriaExiste.id);
     const precisaRecalcularPreco = categoriaMudou || removendoCortesia;
     if (precisaRecalcularPreco) {
@@ -3200,7 +3203,7 @@ async function editarInscricaoD1(request, env) {
       categoriaExiste.id, categoria,
       cortesiaSolicitada ? 0 : (atual.pair_id
         ? (removendoCortesia ? valorRestauradoCentavos : Number(atual.amount_cents || 0))
-        : (precisaRecalcularPreco ? valorRestauradoCentavos : Math.round(valor * 100))),
+        : (precisaRecalcularPreco ? valorRestauradoCentavos : (valorInformado ? Math.round(valor * 100) : Number(atual.amount_cents || 0)))),
       cortesiaSolicitada ? 1 : 0,
       observacao,
       cortesiaSolicitada ? 1 : 0,
