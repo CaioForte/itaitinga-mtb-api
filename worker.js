@@ -5117,14 +5117,34 @@ async function consultarInscricaoPublica(request, env) {
     const atleta=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
     if(!atleta)return resposta({sucesso:false,mensagem:"Não localizamos uma inscrição com este CPF."},404);
     if(!codigoAcesso){
-      const checkoutBasico = String(atleta.payment_status||"").toUpperCase()==="PENDENTE"
+      let membroPagamento=atleta;
+      let pagamentoResumo=String(atleta.payment_status||"");
+      if(atleta.pair_id){
+        const membros=await env.DB.prepare(
+          "SELECT registration_number,amount_cents,payment_status,checkout_url FROM registrations WHERE event_id=? AND pair_id=? ORDER BY registration_number"
+        ).bind(evento,atleta.pair_id).all();
+        const grupo=membros.results||[];
+        const membrosComValor=grupo.filter(x=>Number(x.amount_cents||0)>0);
+        // Pagamento integral: somente um atleta possui valor e o checkout fica nele.
+        // Pagamento dividido: cada atleta possui seu próprio checkout.
+        if(membrosComValor.length===1){
+          membroPagamento=membrosComValor[0];
+        }else if(membrosComValor.length>1){
+          membroPagamento=grupo.find(x=>String(x.registration_number||"")===String(atleta.registration_number||""))||atleta;
+        }
+        pagamentoResumo=membrosComValor.length
+          ? (membrosComValor.every(x=>String(x.payment_status||"").toUpperCase()==="PAGO")?"PAGO":(String(membroPagamento.payment_status||"")||"PENDENTE"))
+          : String(atleta.payment_status||"");
+      }
+      const checkoutBasico = String(membroPagamento.payment_status||"").toUpperCase()==="PENDENTE"
+        && Number(membroPagamento.amount_cents||0)>0
         && periodo.aberto
-        && String(atleta.checkout_url||"").startsWith("https://checkout.infinitepay.io/")
-          ? atleta.checkout_url
+        && String(membroPagamento.checkout_url||"").startsWith("https://checkout.infinitepay.io/")
+          ? membroPagamento.checkout_url
           : "";
       return resposta({sucesso:true,dados:{
         autenticacaoNecessaria:true,dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",
-        pagamento:atleta.payment_status||"",statusInscricao:atleta.pair_id?"PENDENTE":(atleta.registration_status||""),
+        pagamento:pagamentoResumo,statusInscricao:atleta.pair_id?"PENDENTE":(atleta.registration_status||""),
         numeroInscricao:atleta.registration_number||"",numeroPlaca:atleta.plate_number==null?"":String(atleta.plate_number),
         checkoutUrl:checkoutBasico,periodoInscricaoAberto:periodo.aberto,
         mensagem:"Consulta básica realizada. Para concluir cadastro ou acessar opções de pagamento, informe o código individual de acesso."
