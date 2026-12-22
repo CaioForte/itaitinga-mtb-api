@@ -4583,7 +4583,7 @@ async function completarCadastroAtletaDuplaPublico(request, env) {
     if(!isAtleta2)return resposta({sucesso:false,mensagem:"Consulte usando o CPF do Atleta 2 para completar os dados dele."},400);
     if(codigoAcesso && !(await validarCodigoAcessoRegistro(registro,codigoAcesso)))return resposta({sucesso:false,mensagem:"Código de acesso inválido."},403);
     if(body.privacyPolicyAccepted!==true||body.privacyPolicyVersion!==PRIVACY_POLICY_VERSION)return resposta({sucesso:false,mensagem:"Leia a Política de Privacidade e confirme sua ciência para concluir seu cadastro."},400);
-    if(registro.email&&registro.birth_date&&registro.sex&&registro.phone&&registro.state&&registro.city)return resposta({sucesso:false,mensagem:"O cadastro deste atleta já foi concluído."},409);
+    if(registro.email&&registro.birth_date&&registro.sex&&registro.phone&&registro.state&&registro.city)return resposta({sucesso:true,mensagem:"O cadastro deste atleta já está completo. Atualizando a consulta...",dados:{cadastroCompleto:true,pagamento:String(registro.payment_status||"PENDENTE").toUpperCase(),statusInscricao:String(registro.registration_status||"PENDENTE").toUpperCase(),checkoutUrl:String(registro.checkout_url||""),orderNsu:String(registro.order_nsu||"")}});
     const nome=String(a.nome||registro.name||"").trim(),email=String(a.email||"").trim(),telefone=String(a.telefone||a.phone||"").trim();
     const nascimento=String(a.dataNascimento||a.birth_date||"").trim(),sr=String(a.sexo||a.sex||"").trim().toUpperCase();
     const sexo=["M","MASCULINO","HOMEM"].includes(sr)?"MASCULINO":["F","FEMININO","MULHER"].includes(sr)?"FEMININO":"";
@@ -5230,7 +5230,7 @@ async function consultarInscricaoPublica(request, env) {
       // O formulário do Atleta 2 depende da conclusão dos dados cadastrais,
       // não da situação financeira da dupla. Pagamento e cadastro são etapas distintas.
       precisaCompletarCadastro:isAtleta2&&!cadastroCompleto,
-      statusInscricaoAtleta:cadastroCompleto?"CONFIRMADO":(atleta.registration_status||""),
+      statusInscricaoAtleta:atleta.registration_status||"PENDENTE",
       aguardandoPagamentoAtleta1:isAtleta2&&!pagamentoAtleta1Confirmado,pagamentoAtleta1:principal.payment_status||"",pagamentoIndividual,
       opcaoPagamentoSelecionada:Boolean(principal.order_nsu||principal.checkout_url),
       opcaoPagamentoAlteravel:Boolean(principal.order_nsu&&!/(?:DUPLA|A1)$/.test(String(principal.order_nsu||""))),
