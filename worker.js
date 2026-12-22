@@ -5117,7 +5117,18 @@ async function consultarInscricaoPublica(request, env) {
     const atleta=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
     if(!atleta)return resposta({sucesso:false,mensagem:"Não localizamos uma inscrição com este CPF."},404);
     if(!codigoAcesso){
-      return resposta({sucesso:true,dados:{autenticacaoNecessaria:true,dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",pagamento:atleta.payment_status||"",statusInscricao:atleta.pair_id?"PENDENTE":(atleta.registration_status||""),numeroInscricao:atleta.registration_number||"",numeroPlaca:atleta.plate_number==null?"":String(atleta.plate_number),mensagem:"Consulta básica realizada. Para concluir cadastro ou acessar opções de pagamento, informe o código individual de acesso."}});
+      const checkoutBasico = String(atleta.payment_status||"").toUpperCase()==="PENDENTE"
+        && periodo.aberto
+        && String(atleta.checkout_url||"").startsWith("https://checkout.infinitepay.io/")
+          ? atleta.checkout_url
+          : "";
+      return resposta({sucesso:true,dados:{
+        autenticacaoNecessaria:true,dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",
+        pagamento:atleta.payment_status||"",statusInscricao:atleta.pair_id?"PENDENTE":(atleta.registration_status||""),
+        numeroInscricao:atleta.registration_number||"",numeroPlaca:atleta.plate_number==null?"":String(atleta.plate_number),
+        checkoutUrl:checkoutBasico,periodoInscricaoAberto:periodo.aberto,
+        mensagem:"Consulta básica realizada. Para concluir cadastro ou acessar opções de pagamento, informe o código individual de acesso."
+      }});
     }
     if(!(await validarCodigoAcessoRegistro(atleta,codigoAcesso)))return resposta({sucesso:false,mensagem:"Código de acesso inválido. Confira o código individual recebido ao concluir a inscrição."},403);
     let registros=[atleta];
