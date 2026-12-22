@@ -5136,11 +5136,12 @@ async function consultarInscricaoPublica(request, env) {
           ? (membrosComValor.every(x=>String(x.payment_status||"").toUpperCase()==="PAGO")?"PAGO":(String(membroPagamento.payment_status||"")||"PENDENTE"))
           : String(atleta.payment_status||"");
       }
-      const checkoutBasico = String(membroPagamento.payment_status||"").toUpperCase()==="PENDENTE"
+      const checkoutExistente = String(membroPagamento.checkout_url||"").trim();
+      const checkoutBasico = String(membroPagamento.payment_status||"").trim().toUpperCase()==="PENDENTE"
         && Number(membroPagamento.amount_cents||0)>0
         && periodo.aberto
-        && String(membroPagamento.checkout_url||"").startsWith("https://checkout.infinitepay.io/")
-          ? membroPagamento.checkout_url
+        && /^https:\/\/checkout\.infinitepay\.io\//i.test(checkoutExistente)
+          ? checkoutExistente
           : "";
       return resposta({sucesso:true,dados:{
         autenticacaoNecessaria:true,dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",
