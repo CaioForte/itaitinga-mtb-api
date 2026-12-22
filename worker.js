@@ -5111,11 +5111,15 @@ async function consultarInscricaoPublica(request, env) {
     const body=await request.json().catch(()=>({}));
     const evento=String(body.evento||"").trim().toUpperCase(),cpf=String(body.cpf||"").replace(/\D/g,""),codigoAcesso=String(body.codigoAcesso||"").trim();
     if(!evento||evento.length>100)return resposta({sucesso:false,mensagem:"Evento inválido."},400);
-    if(!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf)||!codigoAcesso)return resposta({sucesso:false,mensagem:"Informe um CPF e código de acesso válidos."},400);
+    if(!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf))return resposta({sucesso:false,mensagem:"Informe um CPF válido."},400);
     const eventoPeriodo=await env.DB.prepare("SELECT start_date,registration_end_date FROM events WHERE id=? LIMIT 1").bind(evento).first();
     const periodo=obterPeriodoInscricoes(eventoPeriodo);
     const atleta=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
-    if(!atleta||!(await validarCodigoAcessoRegistro(atleta,codigoAcesso)))return resposta({sucesso:false,mensagem:"Não localizamos a inscrição com esses dados. Confira o CPF e o código; se perdeu o código ou sua inscrição é anterior a esta proteção, entre em contato com a organização."},404);
+    if(!atleta)return resposta({sucesso:false,mensagem:"Não localizamos uma inscrição com este CPF."},404);
+    if(!codigoAcesso){
+      return resposta({sucesso:true,dados:{autenticacaoNecessaria:true,dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",pagamento:atleta.payment_status||"",statusInscricao:atleta.pair_id?"PENDENTE":(atleta.registration_status||""),numeroInscricao:atleta.registration_number||"",numeroPlaca:atleta.plate_number==null?"":String(atleta.plate_number),mensagem:"Consulta básica realizada. Para concluir cadastro ou acessar opções de pagamento, informe o código individual de acesso."}});
+    }
+    if(!(await validarCodigoAcessoRegistro(atleta,codigoAcesso)))return resposta({sucesso:false,mensagem:"Código de acesso inválido. Confira o código individual recebido ao concluir a inscrição."},403);
     let registros=[atleta];
     if(atleta.pair_id){
       const dupla=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu FROM registrations WHERE event_id=? AND pair_id=? ORDER BY registration_number").bind(evento,atleta.pair_id).all();
