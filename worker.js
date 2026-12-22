@@ -2679,7 +2679,7 @@ async function gerarCheckoutInscricao(request, env) {
   if (item.pair_id) {
     const grupo = await env.DB.prepare(`
       SELECT id,registration_number,event_id,name,email,phone,
-             amount_cents,payment_status,checkout_url,order_nsu,pair_id
+             amount_cents,payment_status,registration_status,checkout_url,order_nsu,pair_id
       FROM registrations
       WHERE event_id=? AND pair_id=?
       ORDER BY registration_number
