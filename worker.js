@@ -5139,14 +5139,17 @@ async function consultarInscricaoPublica(request, env) {
           ? (membrosComValor.every(x=>String(x.payment_status||"").trim().toUpperCase()==="PAGO")?"PAGO":(String(membroPagamento.payment_status||"").trim()||"PENDENTE"))
           : String(atleta.payment_status||"");
       }
-      const checkoutExistente = String(membroPagamento.checkout_url||"").trim();
+      // A consulta por CPF deve mostrar somente o checkout do atleta consultado.
+      // Em pagamento integral, o checkout do atleta 1 nunca deve ser exposto ao atleta 2.
+      const checkoutExistente = String(atleta.checkout_url||"").trim();
       let checkoutHostValido=false;
       try{
         const checkoutUrlObj=new URL(checkoutExistente);
         checkoutHostValido=checkoutUrlObj.protocol==="https:"&&
           (checkoutUrlObj.hostname==="infinitepay.io"||checkoutUrlObj.hostname.endsWith(".infinitepay.io"));
       }catch(_){}
-      const checkoutBasico = String(membroPagamento.payment_status||"").trim().toUpperCase()==="PENDENTE"
+      const checkoutBasico = String(atleta.payment_status||"").trim().toUpperCase()==="PENDENTE"
+        && Number(atleta.amount_cents||0)>0
         && periodo.aberto
         && checkoutHostValido
           ? checkoutExistente
