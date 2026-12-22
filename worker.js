@@ -5227,7 +5227,11 @@ async function consultarInscricaoPublica(request, env) {
       checkoutUrl:periodo.aberto&&String(checkoutAtleta.checkout_url||"").startsWith("https://checkout.infinitepay.io/")?checkoutAtleta.checkout_url:"",
       periodoInscricaoAberto:periodo.aberto,inscricoesEncerradas:periodo.encerrado,
       atletaConsultadoNumero:atleta.registration_number,isAtleta2,cadastroCompleto,
-      precisaCompletarCadastro:isAtleta2&&String(atleta.registration_status||"").toUpperCase()!=="CONFIRMADO",statusInscricaoAtleta:atleta.registration_status||"",aguardandoPagamentoAtleta1:isAtleta2&&!pagamentoAtleta1Confirmado,pagamentoAtleta1:principal.payment_status||"",pagamentoIndividual,
+      // O formulário do Atleta 2 depende da conclusão dos dados cadastrais,
+      // não da situação financeira da dupla. Pagamento e cadastro são etapas distintas.
+      precisaCompletarCadastro:isAtleta2&&!cadastroCompleto,
+      statusInscricaoAtleta:cadastroCompleto?"CONFIRMADO":(atleta.registration_status||""),
+      aguardandoPagamentoAtleta1:isAtleta2&&!pagamentoAtleta1Confirmado,pagamentoAtleta1:principal.payment_status||"",pagamentoIndividual,
       opcaoPagamentoSelecionada:Boolean(principal.order_nsu||principal.checkout_url),
       opcaoPagamentoAlteravel:Boolean(principal.order_nsu&&!/(?:DUPLA|A1)$/.test(String(principal.order_nsu||""))),
       valorTotalDupla,
