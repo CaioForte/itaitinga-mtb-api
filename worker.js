@@ -2694,7 +2694,9 @@ async function gerarCheckoutInscricao(request, env) {
       }, 409);
     }
 
-    principal = membros.find(a => String(a.id)===String(item.id) && Number(a.amount_cents||0)>0)
+    principal = membros.find(a => String(a.id)===String(item.id) && Number(a.amount_cents||0)>0 && String(a.payment_status||"").toUpperCase()!=="PAGO")
+      || membros.find(a => Number(a.amount_cents || 0) > 0 && String(a.payment_status||"").toUpperCase()!=="PAGO")
+      || membros.find(a => String(a.id)===String(item.id) && Number(a.amount_cents||0)>0)
       || membros.find(a => Number(a.amount_cents || 0) > 0);
 
     if (!principal) {
@@ -2716,8 +2718,13 @@ async function gerarCheckoutInscricao(request, env) {
 
   const checkoutExistente = principal.checkout_url || "";
   const orderExistente = principal.order_nsu || "";
+  const substituirExistente = body.substituirExistente === true;
 
-  if (checkoutExistente) {
+  if (String(principal.payment_status || "").toUpperCase() === "PAGO") {
+    return resposta({ sucesso: false, mensagem: "O pagamento deste checkout já foi confirmado. Não é possível substituí-lo." }, 409);
+  }
+
+  if (checkoutExistente && !substituirExistente) {
     return resposta({
       sucesso: true,
       dados: {
@@ -2739,9 +2746,11 @@ async function gerarCheckoutInscricao(request, env) {
     const checkout = await criarCheckoutInfinitePayWorker(env, {
       numero: String(principal.registration_number).split("-")[0],
       ref: principal.id,
-      orderSuffix: item.pair_id && Number(membros.find(a=>String(a.registration_number||"").endsWith("-2"))?.amount_cents||0)>0
-        ? (String(principal.registration_number||"").endsWith("-2")?"A2":"A1")
-        : (item.pair_id?"DUPLA":""),
+      orderSuffix: substituirExistente
+        ? ("ADM" + Date.now().toString(36).toUpperCase() + crypto.randomUUID().replace(/-/g,"").slice(0,6).toUpperCase() + (item.pair_id ? (String(principal.registration_number||"").endsWith("-2") ? "A2" : "A1") : ""))
+        : (item.pair_id && Number(membros.find(a=>String(a.registration_number||"").endsWith("-2"))?.amount_cents||0)>0
+          ? (String(principal.registration_number||"").endsWith("-2")?"A2":"A1")
+          : (item.pair_id?"DUPLA":"")),
       evento,
       nome: principal.name,
       email: principal.email,
