@@ -2660,7 +2660,7 @@ async function gerarCheckoutInscricao(request, env) {
 
   const item = await env.DB.prepare(`
     SELECT id,registration_number,event_id,name,email,phone,
-           amount_cents,payment_status,checkout_url,order_nsu,pair_id
+           amount_cents,payment_status,registration_status,checkout_url,order_nsu,pair_id
     FROM registrations
     WHERE event_id=? AND (id=? OR registration_number=?)
     LIMIT 1
@@ -2722,6 +2722,9 @@ async function gerarCheckoutInscricao(request, env) {
 
   if (String(principal.payment_status || "").toUpperCase() === "PAGO") {
     return resposta({ sucesso: false, mensagem: "O pagamento deste checkout já foi confirmado. Não é possível substituí-lo." }, 409);
+  }
+  if (String(principal.registration_status || "").toUpperCase() === "CANCELADO") {
+    return resposta({ sucesso: false, mensagem: "Não é possível gerar checkout para uma inscrição cancelada." }, 409);
   }
 
   if (checkoutExistente && !substituirExistente) {
