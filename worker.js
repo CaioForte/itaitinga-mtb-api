@@ -3136,6 +3136,17 @@ async function editarInscricaoD1(request, env) {
     // Em qualquer outra edição, preserva-se o valor atual de cada atleta.
     let valorRestauradoCentavos = Number(atual.amount_cents || 0);
     const categoriaMudou = String(atual.category_id || "") !== String(categoriaExiste.id);
+    // Inscrição com pagamento confirmado não pode trocar de categoria pela edição comum.
+    // A validação considera os dois atletas quando a inscrição pertence a uma dupla.
+    const existePagamentoConfirmado = membros.some(x =>
+      String(x.payment_status || "").toUpperCase() === "PAGO"
+    );
+    if (categoriaMudou && existePagamentoConfirmado) {
+      return resposta({
+        sucesso: false,
+        mensagem: "Não é possível alterar a categoria de uma inscrição paga pela edição comum. Os demais dados cadastrais podem ser corrigidos normalmente."
+      }, 409);
+    }
     const precisaRecalcularPreco = categoriaMudou || removendoCortesia;
     if (precisaRecalcularPreco) {
       let lotePreco = null;
