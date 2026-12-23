@@ -2820,7 +2820,12 @@ async function processarRetornoPagamentoPublico(request, env) {
     const item = await env.DB.prepare(
       "SELECT * FROM registrations WHERE id=? AND event_id=? AND order_nsu=? LIMIT 1"
     ).bind(ref, evento, orderNsu).first();
-    if (!item) return resposta({ sucesso: false, mensagem: "Checkout não corresponde à inscrição informada." }, 404);
+    if (!item) {
+      await garantirTabelaTrocasCategoria(env);
+      const troca = await env.DB.prepare("SELECT * FROM registration_category_changes WHERE id=? AND event_id=? AND order_nsu=? LIMIT 1").bind(ref,evento,orderNsu).first();
+      if (!troca) return resposta({ sucesso: false, mensagem: "Checkout não corresponde à inscrição informada." }, 404);
+      return await processarPagamentoComplementoTroca(env,troca,transactionNsu,invoiceSlug,body.capture_method,receiptUrl);
+    }
 
     const handle = env.INFINITEPAY_HANDLE || "itaitingamtbrace";
     const confirmacao = await fetch("https://api.checkout.infinitepay.io/payment_check", {
@@ -2882,6 +2887,185 @@ async function processarRetornoPagamentoPublico(request, env) {
   }
 }
 
+
+async function garantirTabelaTrocasCategoria(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS registration_category_changes (
+      id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL,
+      registration_id TEXT NOT NULL,
+      pair_id TEXT,
+      previous_category_id TEXT,
+      previous_category_name TEXT NOT NULL,
+      new_category_id TEXT NOT NULL,
+      new_category_name TEXT NOT NULL,
+      amount_before_cents INTEGER NOT NULL DEFAULT 0,
+      amount_due_cents INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL,
+      checkout_url TEXT,
+      order_nsu TEXT UNIQUE,
+      transaction_nsu TEXT,
+      payment_method TEXT,
+      admin_id TEXT,
+      admin_name TEXT,
+      reason TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      paid_at TEXT,
+      applied_at TEXT
+    )
+  `).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_registration_category_changes_group ON registration_category_changes(event_id, pair_id, registration_id, created_at)").run();
+}
+
+async function aplicarTrocaCategoriaConfirmada(env, troca, transactionNsu, metodo, receiptUrl = "") {
+  if (String(troca.status || "").toUpperCase() === "PAGO") {
+    if (String(troca.transaction_nsu || "") !== String(transactionNsu || "")) {
+      throw new Error("Esta cobrança já foi confirmada com outra transação.");
+    }
+    return;
+  }
+  const membros = troca.pair_id
+    ? await env.DB.prepare("SELECT id FROM registrations WHERE event_id=? AND pair_id=?").bind(troca.event_id, troca.pair_id).all()
+    : await env.DB.prepare("SELECT id FROM registrations WHERE event_id=? AND id=?").bind(troca.event_id, troca.registration_id).all();
+  if (!membros.results?.length || (troca.pair_id && membros.results.length !== 2)) {
+    throw new Error("Não foi possível localizar todos os atletas para aplicar a troca.");
+  }
+  const comandos = membros.results.map(m => env.DB.prepare(`
+    UPDATE registrations
+    SET category_id=?, category_name=?, updated_at=CURRENT_TIMESTAMP
+    WHERE id=? AND event_id=?
+  `).bind(troca.new_category_id, troca.new_category_name, m.id, troca.event_id));
+  comandos.push(env.DB.prepare(`
+    UPDATE registration_category_changes
+    SET status='PAGO', transaction_nsu=?, payment_method=?,
+        paid_at=COALESCE(paid_at,CURRENT_TIMESTAMP), applied_at=CURRENT_TIMESTAMP
+    WHERE id=? AND status='PENDENTE'
+  `).bind(transactionNsu, metodo || "", troca.id));
+  await env.DB.batch(comandos);
+}
+
+async function trocarCategoriaInscricaoPaga(request, env) {
+  const body = await request.json().catch(() => ({}));
+  const admin = await validarSessao(body.token, env);
+  if (!admin) return resposta({ sucesso:false,mensagem:"Sessão inválida ou expirada." },401);
+  const evento=String(body.evento||"").trim().toUpperCase();
+  const identificador=String(body.id||"").trim();
+  const categoriaId=String(body.categoriaId||"").trim();
+  const motivo=String(body.motivo||"").trim();
+  if(!evento||!identificador||!categoriaId) return resposta({sucesso:false,mensagem:"Inscrição e nova categoria são obrigatórias."},400);
+  if(motivo.length<3||motivo.length>1000) return resposta({sucesso:false,mensagem:"Informe o motivo da troca (de 3 a 1.000 caracteres)."},400);
+  if(!(await acessoEventoPermitido(admin,evento,env))) return resposta({sucesso:false,mensagem:"Você não possui acesso a este evento."},403);
+  await garantirTabelaTrocasCategoria(env);
+
+  const item=await env.DB.prepare(`
+    SELECT id,registration_number,event_id,category_id,category_name,batch_id,created_at,
+           pair_id,payment_status,registration_status,is_courtesy,amount_cents,
+           name,email,phone,birth_date,sex,state,city
+    FROM registrations WHERE event_id=? AND (id=? OR registration_number=?) LIMIT 1
+  `).bind(evento,identificador,identificador).first();
+  if(!item) return resposta({sucesso:false,mensagem:"Inscrição não encontrada."},404);
+  const membros=item.pair_id
+    ? (await env.DB.prepare(`SELECT id,registration_number,payment_status,registration_status,is_courtesy,amount_cents,birth_date,sex FROM registrations WHERE event_id=? AND pair_id=? ORDER BY registration_number`).bind(evento,item.pair_id).all()).results||[]
+    : [item];
+  if(item.pair_id && membros.length!==2) return resposta({sucesso:false,mensagem:"Não foi possível localizar os dois atletas da dupla."},409);
+  if(membros.some(x=>String(x.payment_status||"").toUpperCase()!=="PAGO")) return resposta({sucesso:false,mensagem:"A troca especial só está disponível quando todos os atletas da inscrição já estão pagos."},409);
+  if(membros.some(x=>Number(x.is_courtesy||0)===1)) return resposta({sucesso:false,mensagem:"Inscrições de cortesia não precisam de troca com cobrança."},409);
+  if(membros.some(x=>String(x.registration_status||"").toUpperCase()==="CANCELADO")) return resposta({sucesso:false,mensagem:"Não é possível trocar a categoria de uma inscrição cancelada."},409);
+  const pendente=await env.DB.prepare("SELECT id FROM registration_category_changes WHERE event_id=? AND status='PENDENTE' AND ((pair_id IS NOT NULL AND pair_id=?) OR (pair_id IS NULL AND registration_id=?)) LIMIT 1").bind(evento,item.pair_id||"",item.id).first();
+  if(pendente) return resposta({sucesso:false,mensagem:"Já existe uma cobrança de troca de categoria aguardando pagamento. Conclua ou resolva essa cobrança antes de iniciar outra."},409);
+
+  const categoria=await env.DB.prepare("SELECT id,name,min_age,max_age,is_local,participation_type,composition,route_id,active FROM categories WHERE id=? AND event_id=? LIMIT 1").bind(categoriaId,evento).first();
+  if(!categoria||Number(categoria.active)!==1) return resposta({sucesso:false,mensagem:"A nova categoria não existe, está inativa ou pertence a outro evento."},400);
+  const ehDupla=Boolean(item.pair_id);
+  if(ehDupla!==(String(categoria.participation_type||"INDIVIDUAL").toUpperCase()==="DUPLA")) return resposta({sucesso:false,mensagem:"A nova categoria precisa manter o mesmo tipo de participação: individual ou dupla."},400);
+  if(String(item.category_id||"")===categoria.id) return resposta({sucesso:false,mensagem:"Esta inscrição já está nesta categoria."},409);
+  const composicao=String(categoria.composition||"LIVRE").toUpperCase();
+  if(ehDupla){
+    const sexos=membros.map(x=>String(x.sex||"").toUpperCase());
+    if(composicao==="MASCULINA"&&!sexos.every(x=>x==="MASCULINO")) return resposta({sucesso:false,mensagem:"A nova categoria exige uma dupla masculina."},400);
+    if(composicao==="FEMININA"&&!sexos.every(x=>x==="FEMININO")) return resposta({sucesso:false,mensagem:"A nova categoria exige uma dupla feminina."},400);
+    if(composicao==="MISTA"&&!(sexos.includes("MASCULINO")&&sexos.includes("FEMININO"))) return resposta({sucesso:false,mensagem:"A nova categoria exige uma dupla mista."},400);
+  } else if(composicao==="MASCULINA"&&String(item.sex||"").toUpperCase()!=="MASCULINO") return resposta({sucesso:false,mensagem:"A categoria selecionada exige atleta do sexo masculino."},400);
+  else if(composicao==="FEMININA"&&String(item.sex||"").toUpperCase()!=="FEMININO") return resposta({sucesso:false,mensagem:"A categoria selecionada exige atleta do sexo feminino."},400);
+
+  for(const atleta of (ehDupla?membros:[item])){
+    const nascimento=String(atleta.birth_date||"").slice(0,10);
+    if(categoria.min_age!=null||categoria.max_age!=null){
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(nascimento)) return resposta({sucesso:false,mensagem:"Não foi possível validar a idade de todos os atletas para a nova categoria."},409);
+      const [ano,mes,dia]=nascimento.split("-").map(Number), hoje=new Date();
+      let idade=hoje.getFullYear()-ano;
+      if(hoje.getMonth()+1<mes||(hoje.getMonth()+1===mes&&hoje.getDate()<dia)) idade--;
+      if(categoria.min_age!=null&&idade<Number(categoria.min_age)) return resposta({sucesso:false,mensagem:"Um dos atletas não atende à idade mínima da nova categoria."},400);
+      if(categoria.max_age!=null&&idade>Number(categoria.max_age)) return resposta({sucesso:false,mensagem:"Um dos atletas ultrapassa a idade máxima da nova categoria."},400);
+    }
+  }
+
+  let lote=item.batch_id?await env.DB.prepare("SELECT id,name,general_amount_cents,local_amount_cents,double_amount_cents,amount_cents FROM batches WHERE id=? AND event_id=? LIMIT 1").bind(item.batch_id,evento).first():null;
+  if(!lote){
+    const data=String(item.created_at||"").slice(0,10);
+    if(/^\d{4}-\d{2}-\d{2}$/.test(data)) lote=await env.DB.prepare("SELECT id,name,general_amount_cents,local_amount_cents,double_amount_cents,amount_cents FROM batches WHERE event_id=? AND date(start_date)<=date(?) AND date(end_date)>=date(?) ORDER BY date(start_date) DESC,created_at DESC LIMIT 1").bind(evento,data,data).first();
+  }
+  if(!lote) return resposta({sucesso:false,mensagem:"Não foi possível localizar o lote original da inscrição para calcular a diferença."},409);
+  let tabela=lote;
+  if(categoria.route_id){
+    tabela=await env.DB.prepare("SELECT general_amount_cents,local_amount_cents,double_amount_cents FROM batch_route_prices WHERE batch_id=? AND route_id=? AND event_id=? LIMIT 1").bind(lote.id,categoria.route_id,evento).first();
+    if(!tabela) return resposta({sucesso:false,mensagem:"O lote original não possui preço configurado para o percurso da nova categoria."},409);
+  }
+  const novoValor=ehDupla
+    ? Number(tabela.double_amount_cents??tabela.general_amount_cents??lote.amount_cents??0)
+    : (Number(categoria.is_local||0)===1?Number(tabela.local_amount_cents??tabela.general_amount_cents??lote.amount_cents??0):Number(tabela.general_amount_cents??lote.amount_cents??0));
+  if(!Number.isSafeInteger(novoValor)||novoValor<=0) return resposta({sucesso:false,mensagem:"Não há preço válido configurado para a nova categoria no lote original."},409);
+  const valorPago=membros.reduce((s,x)=>s+Math.max(0,Number(x.amount_cents||0)),0);
+  const diferenca=Math.max(0,novoValor-valorPago);
+  const id=crypto.randomUUID();
+  const agoraNonce="CAT"+crypto.randomUUID().replace(/-/g,"").slice(0,18).toUpperCase();
+  let checkout=null;
+  if(diferenca>0){
+    try{
+      checkout=await criarCheckoutInfinitePayWorker(env,{
+        numero:String(item.registration_number).split("-")[0],ref:id,orderSuffix:agoraNonce,event:evento,evento,
+        nome:item.name,email:item.email,telefone:item.phone,valor:diferenca/100
+      });
+    }catch(erro){
+      console.error("ERRO AO GERAR COMPLEMENTO DE TROCA DE CATEGORIA:",erro?.message||String(erro));
+      return resposta({sucesso:false,mensagem:erro?.message||"Não foi possível gerar a cobrança complementar."},502);
+    }
+  }
+  const status=diferenca>0?"PENDENTE":"SEM_COMPLEMENTO";
+  await env.DB.prepare(`
+    INSERT INTO registration_category_changes
+      (id,event_id,registration_id,pair_id,previous_category_id,previous_category_name,new_category_id,new_category_name,
+       amount_before_cents,amount_due_cents,status,checkout_url,order_nsu,admin_id,admin_name,reason,applied_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  `).bind(id,evento,item.id,item.pair_id||null,item.category_id||null,item.category_name||"",categoria.id,categoria.name,
+    valorPago,diferenca,status,checkout?.url||null,checkout?.order_nsu||null,admin.id,admin.name,motivo,diferenca===0?new Date().toISOString():null).run();
+
+  if(diferenca===0){
+    const cmds=(ehDupla?membros:[item]).map(m=>env.DB.prepare("UPDATE registrations SET category_id=?,category_name=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND event_id=?").bind(categoria.id,categoria.name,m.id,evento));
+    await env.DB.batch(cmds);
+  }
+  const detalheRequest=new Request(request.url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:body.token,evento,id:item.registration_number})});
+  return await obterDetalheInscricao(detalheRequest,env);
+}
+
+async function processarPagamentoComplementoTroca(env, troca, transactionNsu, invoiceSlug, metodoRaw, receiptUrl) {
+  const handle=env.INFINITEPAY_HANDLE||"itaitingamtbrace";
+  const confirmacao=await fetch("https://api.checkout.infinitepay.io/payment_check",{
+    method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({handle,order_nsu:troca.order_nsu,transaction_nsu:transactionNsu,slug:invoiceSlug})
+  });
+  const raw=await confirmacao.text(); let verificacao;
+  try{verificacao=JSON.parse(raw);}catch{return resposta({sucesso:false,mensagem:"A InfinitePay retornou uma resposta inválida."},502);}
+  if(!confirmacao.ok) return resposta({sucesso:false,mensagem:"Não foi possível confirmar o complemento na InfinitePay."},502);
+  if(verificacao.success!==true||verificacao.paid!==true) return resposta({sucesso:false,mensagem:"A InfinitePay ainda não confirmou o pagamento do complemento."},400);
+  if(Number(verificacao.amount)!==Number(troca.amount_due_cents)) return resposta({sucesso:false,mensagem:"O valor confirmado não corresponde ao complemento da troca."},400);
+  const rawMetodo=String(verificacao.capture_method||metodoRaw||"").toLowerCase();
+  const metodo=rawMetodo==="credit_card"?"Cartão de crédito":rawMetodo==="pix"?"PIX":rawMetodo;
+  try{await aplicarTrocaCategoriaConfirmada(env,troca,transactionNsu,metodo,receiptUrl);}
+  catch(e){return resposta({sucesso:false,mensagem:e.message||"Não foi possível aplicar a categoria após confirmar o pagamento."},409);}
+  return resposta({sucesso:true,dados:{atualizado:true,complemento:true,order_nsu:troca.order_nsu,transaction_nsu:transactionNsu}});
+}
+
 async function processarWebhookInfinitePayWorker(request, env) {
   const body = await request.json().catch(() => ({}));
   const orderNsu = String(body.order_nsu || "").trim();
@@ -2892,7 +3076,12 @@ async function processarWebhookInfinitePayWorker(request, env) {
   const item = await env.DB.prepare(`
     SELECT * FROM registrations WHERE order_nsu=? ORDER BY amount_cents DESC LIMIT 1
   `).bind(orderNsu).first();
-  if (!item) return resposta({ sucesso: false, mensagem: "Pedido não localizado." }, 404);
+  if (!item) {
+    await garantirTabelaTrocasCategoria(env);
+    const troca = await env.DB.prepare("SELECT * FROM registration_category_changes WHERE order_nsu=? LIMIT 1").bind(orderNsu).first();
+    if (!troca) return resposta({ sucesso: false, mensagem: "Pedido não localizado." }, 404);
+    return await processarPagamentoComplementoTroca(env,troca,transactionNsu,invoiceSlug,body.capture_method,String(body.receipt_url||""));
+  }
 
   // O webhook não possui assinatura: confirme a transação diretamente na InfinitePay.
   const handle = env.INFINITEPAY_HANDLE || "itaitingamtbrace";
@@ -3332,6 +3521,9 @@ async function obterDetalheInscricao(request, env) {
   const historicoDescontos = await env.DB.prepare(
     "SELECT id,discount_type,input_value,reason,amount_before_cents,discount_cents,amount_after_cents,admin_name,created_at FROM registration_discount_history WHERE event_id=? AND ((pair_id IS NOT NULL AND pair_id=?) OR (pair_id IS NULL AND registration_id=?)) ORDER BY created_at DESC,id DESC"
   ).bind(evento,item.pair_id || "",item.id).all();
+  await garantirTabelaTrocasCategoria(env);
+  const historicoTrocasResult=await env.DB.prepare("SELECT id,previous_category_name,new_category_name,amount_before_cents,amount_due_cents,status,checkout_url,order_nsu,transaction_nsu,admin_name,reason,created_at,paid_at,applied_at FROM registration_category_changes WHERE event_id=? AND ((pair_id IS NOT NULL AND pair_id=?) OR (pair_id IS NULL AND registration_id=?)) ORDER BY created_at DESC,id DESC").bind(evento,item.pair_id||"",item.id).all();
+  const trocasCategoria=(historicoTrocasResult.results||[]).map(t=>({id:t.id,categoriaAnterior:t.previous_category_name,categoriaNova:t.new_category_name,valorAnterior:Number(t.amount_before_cents||0)/100,complemento:Number(t.amount_due_cents||0)/100,status:t.status,checkoutUrl:t.checkout_url||"",orderNsu:t.order_nsu||"",transactionNsu:t.transaction_nsu||"",administrador:t.admin_name||"Administrador",motivo:t.reason||"",data:t.created_at||"",dataPagamento:t.paid_at||"",aplicadaEm:t.applied_at||""}));
   const descontos = (historicoDescontos.results || []).map(d => ({
     id:d.id,tipo:d.discount_type,valorInformado:Number(d.input_value || 0),motivo:d.reason || "",
     valorOriginal:Number(d.amount_before_cents || 0)/100,valorDesconto:Number(d.discount_cents || 0)/100,
@@ -5703,6 +5895,11 @@ export default {
         const acessoNegado = await validarAcessoEventoRequisicao(request, env);
         if (acessoNegado) return acessoNegado;
         return await gerarCheckoutInscricao(request, env);
+      }
+      if (url.pathname === "/admin/registration-category-change" && request.method === "POST") {
+        const acessoNegado = await validarAcessoEventoRequisicao(request, env);
+        if (acessoNegado) return acessoNegado;
+        return await trocarCategoriaInscricaoPaga(request, env);
       }
       if (url.pathname === "/admin/registration-discount" && request.method === "POST") {
         const acessoNegado = await validarAcessoEventoRequisicao(request, env);
