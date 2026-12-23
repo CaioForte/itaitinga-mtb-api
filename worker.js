@@ -3019,6 +3019,7 @@ async function trocarCategoriaInscricaoPaga(request, env) {
   if(!Number.isSafeInteger(novoValor)||novoValor<=0) return resposta({sucesso:false,mensagem:"Não há preço válido configurado para a nova categoria no lote original."},409);
   const valorPago=membros.reduce((s,x)=>s+Math.max(0,Number(x.amount_cents||0)),0);
   const diferenca=Math.max(0,novoValor-valorPago);
+  if(diferenca>0&&diferenca<100) return resposta({sucesso:false,mensagem:"A diferença é inferior ao valor mínimo de R$ 1,00 para gerar um checkout complementar. A categoria não foi alterada."},400);
   const id=crypto.randomUUID();
   const agoraNonce="CAT"+crypto.randomUUID().replace(/-/g,"").slice(0,18).toUpperCase();
   let checkout=null;
