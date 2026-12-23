@@ -2989,15 +2989,16 @@ async function trocarCategoriaInscricaoPaga(request, env) {
   } else if(composicao==="MASCULINA"&&String(item.sex||"").toUpperCase()!=="MASCULINO") return resposta({sucesso:false,mensagem:"A categoria selecionada exige atleta do sexo masculino."},400);
   else if(composicao==="FEMININA"&&String(item.sex||"").toUpperCase()!=="FEMININO") return resposta({sucesso:false,mensagem:"A categoria selecionada exige atleta do sexo feminino."},400);
 
+  const eventoInfo=await env.DB.prepare("SELECT event_date,registration_end_date FROM events WHERE id=? LIMIT 1").bind(evento).first();
+  const dataEvento=String(eventoInfo?.event_date||"").slice(0,10);
   for(const atleta of (ehDupla?membros:[item])){
     const nascimento=String(atleta.birth_date||"").slice(0,10);
     if(categoria.min_age!=null||categoria.max_age!=null){
-      if(!/^\d{4}-\d{2}-\d{2}$/.test(nascimento)) return resposta({sucesso:false,mensagem:"Não foi possível validar a idade de todos os atletas para a nova categoria."},409);
-      const [ano,mes,dia]=nascimento.split("-").map(Number), hoje=new Date();
-      let idade=hoje.getFullYear()-ano;
-      if(hoje.getMonth()+1<mes||(hoje.getMonth()+1===mes&&hoje.getDate()<dia)) idade--;
-      if(categoria.min_age!=null&&idade<Number(categoria.min_age)) return resposta({sucesso:false,mensagem:"Um dos atletas não atende à idade mínima da nova categoria."},400);
-      if(categoria.max_age!=null&&idade>Number(categoria.max_age)) return resposta({sucesso:false,mensagem:"Um dos atletas ultrapassa a idade máxima da nova categoria."},400);
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(nascimento)||!/^\d{4}-\d{2}-\d{2}$/.test(dataEvento)) return resposta({sucesso:false,mensagem:"Não foi possível validar a idade na data do evento para todos os atletas."},409);
+      const idade=calcularIdadeNaData_(nascimento,dataEvento);
+      if(idade===null) return resposta({sucesso:false,mensagem:"Não foi possível validar a idade de todos os atletas na data do evento."},409);
+      if(categoria.min_age!=null&&idade<Number(categoria.min_age)) return resposta({sucesso:false,mensagem:"Um dos atletas não atende à idade mínima da nova categoria na data do evento."},400);
+      if(categoria.max_age!=null&&idade>Number(categoria.max_age)) return resposta({sucesso:false,mensagem:"Um dos atletas ultrapassa a idade máxima da nova categoria na data do evento."},400);
     }
   }
 
