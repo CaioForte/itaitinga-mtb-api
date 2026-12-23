@@ -5663,6 +5663,8 @@ export default {
         return await processarWebhookInfinitePayWorker(request, env);
       }
       if (url.pathname === "/public/registration-payment-return" && request.method === "POST") {
+        const limiteRetorno = await verificarLimiteApiPublica(request, env, "registration-payment-return", 20, 300000, 300000);
+        if (limiteRetorno) return limiteRetorno;
         return await processarRetornoPagamentoPublico(request, env);
       }
 
