@@ -5217,12 +5217,33 @@ async function consultarInscricaoPublica(request, env) {
         checkoutHostValido=checkoutUrlObj.protocol==="https:"&&
           (checkoutUrlObj.hostname==="infinitepay.io"||checkoutUrlObj.hostname.endsWith(".infinitepay.io"));
       }catch(_){}
-      const checkoutBasico = String(atleta.payment_status||"").trim().toUpperCase()==="PENDENTE"
+      let checkoutBasico = String(atleta.payment_status||"").trim().toUpperCase()==="PENDENTE"
         && Number(atleta.amount_cents||0)>0
         && periodo.aberto
         && checkoutHostValido
           ? checkoutExistente
           : "";
+      if(!atleta.pair_id&&String(atleta.payment_status||"").trim().toUpperCase()==="PENDENTE"&&Number(atleta.amount_cents||0)>0&&periodo.aberto&&!checkoutBasico){
+        try{
+          // A consulta básica por CPF pode recuperar somente o link de pagamento
+          // da inscrição individual, sem liberar dados cadastrais protegidos.
+          const checkout=await criarCheckoutInfinitePayWorker(env,{
+            numero:String(atleta.registration_number).split("-")[0],ref:atleta.id,
+            evento,nome:atleta.name,email:atleta.email,telefone:atleta.phone,
+            valor:Number(atleta.amount_cents||0)/100,
+            validUntil:validadeCheckoutEvento(eventoPeriodo.registration_end_date)
+          });
+          await env.DB.prepare("UPDATE registrations SET order_nsu=?,checkout_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND event_id=? AND payment_status='PENDENTE' AND (checkout_url IS NULL OR trim(checkout_url)='')").bind(checkout.order_nsu,checkout.url,atleta.id,evento).run();
+          const atualizado=await env.DB.prepare("SELECT checkout_url FROM registrations WHERE id=? AND event_id=?").bind(atleta.id,evento).first();
+          const urlCheckout=String(atualizado?.checkout_url||"").trim();
+          try{
+            const url=new URL(urlCheckout);
+            if(url.protocol==="https:"&&(url.hostname==="infinitepay.io"||url.hostname.endsWith(".infinitepay.io")))checkoutBasico=urlCheckout;
+          }catch(_){}
+        }catch(checkoutError){
+          console.error("FALHA AO RECUPERAR CHECKOUT NA CONSULTA POR CPF:",checkoutError?.message||String(checkoutError));
+        }
+      }
       return resposta({sucesso:true,dados:{
         autenticacaoNecessaria:true,dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",percurso:categoria?.route_name||"",
         pagamento:pagamentoResumo,statusInscricao:atleta.pair_id?"PENDENTE":(atleta.registration_status||""),
