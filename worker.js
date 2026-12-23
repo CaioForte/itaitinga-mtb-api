@@ -5271,8 +5271,8 @@ async function consultarInscricaoPublica(request, env) {
         });
         await env.DB.prepare("UPDATE registrations SET order_nsu=?,checkout_url=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND event_id=? AND payment_status='PENDENTE' AND (checkout_url IS NULL OR trim(checkout_url)='')").bind(checkout.order_nsu,checkout.url,atleta.id,evento).run();
         const atualizado=await env.DB.prepare("SELECT order_nsu,checkout_url FROM registrations WHERE id=? AND event_id=?").bind(atleta.id,evento).first();
-        atleta.order_nsu=atualizado?.order_nsu||checkout.order_nsu;
-        atleta.checkout_url=atualizado?.checkout_url||checkout.url;
+        atleta.order_nsu=atualizado?.order_nsu||"";
+        atleta.checkout_url=String(atualizado?.checkout_url||"");
       }catch(checkoutError){
         console.error("FALHA AO RECUPERAR CHECKOUT DA INSCRIÇÃO:",checkoutError?.message||String(checkoutError));
         return resposta({sucesso:false,mensagem:"Não foi possível gerar o checkout agora. Consulte novamente em alguns instantes."},502);
