@@ -3656,6 +3656,48 @@ async function gerenciarDocumentoInscricao(request, env) {
   }
 }
 
+async function confirmarInscricaoPagaD1(env, body) {
+  const evento = String(body.evento || "").trim().toUpperCase();
+  const identificador = String(body.id || "").trim();
+  if (!evento || !identificador) {
+    return resposta({ sucesso: false, mensagem: "Informe o evento e a inscrição." }, 400);
+  }
+
+  const inscricao = await env.DB.prepare(`
+    SELECT id, registration_number, payment_status, registration_status
+    FROM registrations
+    WHERE event_id = ? AND (registration_number = ? OR id = ?)
+    LIMIT 1
+  `).bind(evento, identificador, identificador).first();
+
+  if (!inscricao) return resposta({ sucesso: false, mensagem: "Inscrição não encontrada neste evento." }, 404);
+  if (String(inscricao.payment_status || "").toUpperCase() !== "PAGO") {
+    return resposta({ sucesso: false, mensagem: "Só é possível confirmar uma inscrição com pagamento PAGO." }, 409);
+  }
+  if (String(inscricao.registration_status || "").toUpperCase() !== "PENDENTE") {
+    return resposta({ sucesso: false, mensagem: "A inscrição não está pendente. Atualize os dados e tente novamente." }, 409);
+  }
+
+  // A confirmação manual não exige campos cadastrais: o operador assume
+  // a decisão no ADM. O site público continua validando os dados no cadastro.
+  const atualizado = await env.DB.prepare(`
+    UPDATE registrations
+    SET registration_status = 'CONFIRMADO', updated_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND event_id = ?
+      AND UPPER(COALESCE(payment_status, '')) = 'PAGO'
+      AND UPPER(COALESCE(registration_status, '')) = 'PENDENTE'
+  `).bind(inscricao.id, evento).run();
+
+  if (Number(atualizado?.meta?.changes || 0) !== 1) {
+    return resposta({ sucesso: false, mensagem: "A inscrição foi alterada por outra operação. Atualize os dados e tente novamente." }, 409);
+  }
+  return resposta({
+    sucesso: true,
+    mensagem: "Inscrição confirmada administrativamente.",
+    dados: { id: inscricao.id, numeroInscricao: inscricao.registration_number, statusInscricao: "CONFIRMADO" }
+  });
+}
+
 async function alterarPagamentoInscricaoD1(env, body) {
   const evento=String(body.evento||"").trim().toUpperCase();
   const identificador=String(body.id||"").trim();
@@ -5538,6 +5580,13 @@ export default {
       if (url.pathname === "/admin/registration-file" && request.method === "POST") {
         return await gerenciarDocumentoInscricao(request, env);
       }
+      if (url.pathname === "/admin/registration-confirm" && request.method === "POST") {
+        const acessoNegado = await validarAcessoEventoRequisicao(request, env);
+        if (acessoNegado) return acessoNegado;
+        const body = await request.json().catch(() => ({}));
+        return await confirmarInscricaoPagaD1(env, body);
+      }
+
       if (url.pathname === "/admin/registration-payment" && request.method === "POST") {
         const acessoNegado = await validarAcessoEventoRequisicao(request, env);
         if (acessoNegado) return acessoNegado;
