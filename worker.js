@@ -5137,6 +5137,7 @@ async function consultarInscricaoPublica(request, env) {
     const periodo=obterPeriodoInscricoes(eventoPeriodo);
     const atleta=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
     if(!atleta)return resposta({sucesso:false,mensagem:"Não localizamos uma inscrição com este CPF."},404);
+    const categoria=await env.DB.prepare("SELECT c.required_documents,c.is_local,r.name AS route_name FROM categories c LEFT JOIN routes r ON r.id=c.route_id AND r.event_id=c.event_id WHERE c.event_id=? AND lower(c.name)=lower(?) LIMIT 1").bind(evento,atleta.category_name).first();
     let parceiroPagoSemCodigo=false;
     if(!codigoAcesso && atleta.pair_id && String(atleta.registration_number||"").endsWith("-2")){
       const parceiro=await env.DB.prepare("SELECT payment_status FROM registrations WHERE event_id=? AND pair_id=? AND id<>? LIMIT 1").bind(evento,atleta.pair_id,atleta.id).first();
@@ -5181,7 +5182,7 @@ async function consultarInscricaoPublica(request, env) {
           ? checkoutExistente
           : "";
       return resposta({sucesso:true,dados:{
-        autenticacaoNecessaria:true,dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",
+        autenticacaoNecessaria:true,dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",percurso:categoria?.route_name||"",
         pagamento:pagamentoResumo,statusInscricao:atleta.pair_id?"PENDENTE":(atleta.registration_status||""),
         numeroInscricao:atleta.registration_number||"",numeroPlaca:atleta.plate_number==null?"":String(atleta.plate_number),
         checkoutUrl:checkoutBasico,periodoInscricaoAberto:periodo.aberto,
@@ -5218,11 +5219,10 @@ async function consultarInscricaoPublica(request, env) {
     }
     const checkoutAtleta=isAtleta2?atleta:principal;
     const valorTotalDupla=atleta.pair_id?registros.reduce((s,x)=>s+Number(x.amount_cents||0),0)/100:Number(atleta.amount_cents||0)/100;
-    const categoria=await env.DB.prepare("SELECT required_documents,is_local FROM categories WHERE event_id=? AND lower(name)=lower(?) LIMIT 1").bind(evento,atleta.category_name).first();
     const docs=documentosCategoria(categoria?.required_documents);
     if(Number(categoria?.is_local)===1&&!docs.includes("COMPROVANTE_RESIDENCIA"))docs.push("COMPROVANTE_RESIDENCIA");
     return resposta({sucesso:true,dados:{
-      dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",pagamento:atleta.payment_status||"",
+      dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",percurso:categoria?.route_name||"",pagamento:atleta.payment_status||"",
       statusInscricao:atleta.pair_id?(duplaCompleta?"CONFIRMADO":"PENDENTE"):(atleta.registration_status||""),duplaCompleta,
       checkoutUrl:periodo.aberto&&String(checkoutAtleta.checkout_url||"").startsWith("https://checkout.infinitepay.io/")?checkoutAtleta.checkout_url:"",
       periodoInscricaoAberto:periodo.aberto,inscricoesEncerradas:periodo.encerrado,
