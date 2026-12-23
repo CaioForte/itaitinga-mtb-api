@@ -4009,6 +4009,27 @@ async function gerenciarCatalogo(request, env) {
         return resposta({sucesso:true,dados:{criado:true,id:novoId,evento}});
       }
       if(!id) return resposta({sucesso:false,mensagem:"Percurso não informado."},400);
+      const percursoAtual = await env.DB.prepare(
+        "SELECT id, name, distance_km, elevation_m FROM routes WHERE id=? AND event_id=? LIMIT 1"
+      ).bind(id, evento).first();
+      if (!percursoAtual) return resposta({sucesso:false,mensagem:"Percurso não encontrado para o evento selecionado."},404);
+      const usoPercurso = await env.DB.prepare(`
+        SELECT COUNT(*) AS total
+        FROM registrations r
+        INNER JOIN categories c ON c.id = r.category_id AND c.event_id = r.event_id
+        WHERE r.event_id=? AND c.route_id=?
+      `).bind(evento, id).first();
+      const percursoJaUtilizado = Number(usoPercurso?.total || 0) > 0;
+      const alteracaoHistorica =
+        String(percursoAtual.name || "") !== nome ||
+        (percursoAtual.distance_km == null ? null : Number(percursoAtual.distance_km)) !== distancia ||
+        (percursoAtual.elevation_m == null ? null : Number(percursoAtual.elevation_m)) !== altimetria;
+      if (percursoJaUtilizado && alteracaoHistorica) {
+        return resposta({
+          sucesso: false,
+          mensagem: "Este percurso já está vinculado a inscrições. Nome, distância e altimetria não podem ser alterados para preservar o histórico. Mapa, imagem e descrição continuam editáveis."
+        }, 409);
+      }
       const atualizado=await env.DB.prepare("UPDATE routes SET name=?,distance_km=?,elevation_m=?,description=?,map_url=?,image_url=?,sort_order=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND event_id=?").bind(nome,distancia,altimetria,descricao,mapaUrl,imagemUrl,ordem,id,evento).run();
       if(!atualizado.meta?.changes) return resposta({sucesso:false,mensagem:"Percurso não encontrado para o evento selecionado."},404);
       return resposta({sucesso:true,dados:{atualizado:true,id,evento}});
@@ -4119,6 +4140,24 @@ async function gerenciarCatalogo(request, env) {
         return resposta({ sucesso: true, dados: { criado: true, id: novoId, nome, idadeMinima, idadeMaxima: idade, local, tipoParticipacao, composicao, ativo: true, evento, documentosObrigatorios: docs } });
       }
       if (!id) return resposta({ sucesso: false, mensagem: "Categoria não informada." }, 400);
+      const categoriaAtual = await env.DB.prepare(
+        "SELECT id, route_id, participation_type, composition FROM categories WHERE id=? AND event_id=? LIMIT 1"
+      ).bind(id, evento).first();
+      if (!categoriaAtual) return resposta({ sucesso: false, mensagem: "Categoria não encontrada para o evento selecionado." }, 404);
+      const inscricoesVinculadas = await env.DB.prepare(
+        "SELECT COUNT(*) AS total FROM registrations WHERE event_id=? AND category_id=?"
+      ).bind(evento, id).first();
+      const categoriaJaUtilizada = Number(inscricoesVinculadas?.total || 0) > 0;
+      const alteracaoEstrutural =
+        String(categoriaAtual.route_id || "") !== String(percursoId || "") ||
+        String(categoriaAtual.participation_type || "INDIVIDUAL").toUpperCase() !== tipoParticipacao ||
+        String(categoriaAtual.composition || "LIVRE").toUpperCase() !== composicao;
+      if (categoriaJaUtilizada && alteracaoEstrutural) {
+        return resposta({
+          sucesso: false,
+          mensagem: "Esta categoria já possui inscrições. Não é possível alterar seu percurso, tipo de participação ou composição. Crie uma nova categoria para essa configuração."
+        }, 409);
+      }
       const result = await env.DB.prepare(`UPDATE categories SET name=?, min_age=?, max_age=?, required_documents=?, is_local=?, participation_type=?, composition=?, route_id=? WHERE id=? AND event_id=?`)
         .bind(nome, idadeMinima, idade, JSON.stringify(docs), local ? 1 : 0, tipoParticipacao, composicao, percursoId || null, id, evento).run();
       if (!result.meta?.changes) return resposta({ sucesso: false, mensagem: "Categoria não encontrada para o evento selecionado." }, 404);
