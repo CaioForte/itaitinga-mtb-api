@@ -2822,7 +2822,7 @@ async function processarRetornoPagamentoPublico(request, env) {
     ).bind(ref, evento, orderNsu).first();
     if (!item) {
       await garantirTabelaTrocasCategoria(env);
-      const troca = await env.DB.prepare("SELECT * FROM registration_category_changes WHERE id=? AND event_id=? AND order_nsu=? LIMIT 1").bind(ref,evento,orderNsu).first();
+      const troca = await env.DB.prepare("SELECT * FROM registration_category_changes WHERE registration_id=? AND event_id=? AND order_nsu=? LIMIT 1").bind(ref,evento,orderNsu).first();
       if (!troca) return resposta({ sucesso: false, mensagem: "Checkout não corresponde à inscrição informada." }, 404);
       return await processarPagamentoComplementoTroca(env,troca,transactionNsu,invoiceSlug,body.capture_method,receiptUrl);
     }
@@ -2915,6 +2915,7 @@ async function garantirTabelaTrocasCategoria(env) {
     )
   `).run();
   await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_registration_category_changes_group ON registration_category_changes(event_id, pair_id, registration_id, created_at)").run();
+  await env.DB.prepare("CREATE UNIQUE INDEX IF NOT EXISTS idx_registration_category_changes_pending ON registration_category_changes(event_id, COALESCE(pair_id, registration_id)) WHERE status='PENDENTE'").run();
 }
 
 async function aplicarTrocaCategoriaConfirmada(env, troca, transactionNsu, metodo, receiptUrl = "") {
@@ -3023,7 +3024,7 @@ async function trocarCategoriaInscricaoPaga(request, env) {
   if(diferenca>0){
     try{
       checkout=await criarCheckoutInfinitePayWorker(env,{
-        numero:String(item.registration_number).split("-")[0],ref:id,orderSuffix:agoraNonce,event:evento,evento,
+        numero:String(item.registration_number).split("-")[0],ref:item.id,orderSuffix:agoraNonce,evento,
         nome:item.name,email:item.email,telefone:item.phone,valor:diferenca/100
       });
     }catch(erro){
