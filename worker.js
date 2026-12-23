@@ -2424,7 +2424,7 @@ async function criarCheckoutInfinitePayWorker(env, dados) {
       emailFormatoBasicoValido: !payload.customer.email || /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(payload.customer.email),
       phonePresente: Boolean(payload.customer.phone_number),
       phoneLength: payload.customer.phone_number?.length || 0,
-      phoneFormatoInternacional: !payload.customer.phone_number || /^\\+[1-9]\\d{7,14}$/.test(payload.customer.phone_number)
+      phoneFormatoInternacional: !payload.customer.phone_number || /^\\+[1-9]\d{7,14}$/.test(payload.customer.phone_number)
     } : { enviado: false },
     options: payload.options || null,
     webhook: urlInfo(payload.webhook_url),
@@ -2990,7 +2990,7 @@ async function trocarCategoriaInscricaoPaga(request, env) {
   for(const atleta of membros){
     const nascimento=String(atleta.birth_date||"").slice(0,10);
     if(categoria.min_age!=null||categoria.max_age!=null){
-      if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(nascimento)||!/^\\d{4}-\\d{2}-\\d{2}$/.test(dataEvento)) return resposta({sucesso:false,mensagem:"Não foi possível validar a idade na data do evento para todos os atletas."},409);
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(nascimento)||!/^\d{4}-\d{2}-\d{2}$/.test(dataEvento)) return resposta({sucesso:false,mensagem:"Não foi possível validar a idade na data do evento para todos os atletas."},409);
       const idade=calcularIdadeNaData_(nascimento,dataEvento);
       if(idade===null) return resposta({sucesso:false,mensagem:"Não foi possível validar a idade de todos os atletas na data do evento."},409);
       if(categoria.min_age!=null&&idade<Number(categoria.min_age)) return resposta({sucesso:false,mensagem:"Um dos atletas não atende à idade mínima da nova categoria na data do evento."},400);
