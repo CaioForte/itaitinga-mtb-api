@@ -3026,7 +3026,7 @@ async function trocarCategoriaInscricaoPaga(request, env) {
     try{
       checkout=await criarCheckoutInfinitePayWorker(env,{
         numero:String(item.registration_number).split("-")[0],ref:item.id,orderSuffix:agoraNonce,evento,
-        nome:item.name,email:item.email,telefone:item.phone,valor:diferenca/100
+        nome:item.name,email:item.email,telefone:item.phone,valor:diferenca/100,validUntil:validadeCheckoutEvento(eventoInfo?.registration_end_date)
       });
     }catch(erro){
       console.error("ERRO AO GERAR COMPLEMENTO DE TROCA DE CATEGORIA:",erro?.message||String(erro));
