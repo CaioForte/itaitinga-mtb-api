@@ -4576,8 +4576,13 @@ async function consultarStatusPorReferenciaPublica(request, env) {
       return resposta({ sucesso: false, mensagem: "Referência de inscrição inválida." }, 400);
     }
     const atleta = await env.DB.prepare(`
-      SELECT id, category_name, payment_status, registration_status, amount_cents, pair_id
-      FROM registrations WHERE event_id = ? AND id = ? LIMIT 1
+      SELECT r.id, r.category_name, r.payment_status, r.registration_status, r.amount_cents, r.pair_id,
+             (SELECT rt.name
+              FROM categories c
+              LEFT JOIN routes rt ON rt.id = c.route_id AND rt.event_id = c.event_id
+              WHERE c.event_id = r.event_id AND lower(c.name) = lower(r.category_name)
+              LIMIT 1) AS route_name
+      FROM registrations r WHERE r.event_id = ? AND r.id = ? LIMIT 1
     `).bind(evento, ref).first();
     if (!atleta) return resposta({ sucesso: false, mensagem: "Não localizamos esta inscrição." }, 404);
     let registros = [atleta];
@@ -4599,6 +4604,7 @@ async function consultarStatusPorReferenciaPublica(request, env) {
     return resposta({ sucesso: true, dados: {
       dupla: Boolean(atleta.pair_id),
       categoria: atleta.category_name || "",
+      percurso: atleta.route_name || "",
       pagamento: pagamentoDupla,
       statusInscricao: statusInscricaoDupla,
       pagamentoAtleta,
