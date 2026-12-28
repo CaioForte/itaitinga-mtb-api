@@ -1668,6 +1668,8 @@ async function garantirLimitesInscricoesSchema(env) {
           }
         }
       }
+      await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_registrations_capacity_event ON registrations(event_id, registration_status)").run();
+      await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_registrations_capacity_category ON registrations(event_id, category_id, registration_status)").run();
       await env.DB.prepare(`
         CREATE TRIGGER IF NOT EXISTS trg_registration_capacity_insert
         BEFORE INSERT ON registrations
