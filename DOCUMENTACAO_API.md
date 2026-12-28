@@ -519,6 +519,50 @@ As rotas públicas sensíveis possuem limitação de requisições. Os parâmetr
 
 A consulta pública por CPF (`/public/registration-lookup`) utiliza um limitador específico. O limite é definido pela função `verificarLimiteConsultaCpf` no Worker.
 
+
+## 8.1 Limites de vagas por evento e categoria
+
+O cadastro administrativo de eventos aceita dois controles independentes:
+
+- `limiteInscricoes`: limite total de atletas do evento.
+- `limitesCategorias`: objeto com o limite de atletas de cada categoria, indexado pelo ID da categoria.
+
+Envie `null` ou texto vazio para deixar um limite sem restrição. Os limites configurados devem ser inteiros positivos. O limite geral continua valendo mesmo quando uma categoria não possui limite próprio.
+
+Exemplo de criação/edição pelo endpoint administrativo:
+
+```json
+{
+  "action": "alterar",
+  "token": "TOKEN",
+  "id": "MTB2027",
+  "codigo": "MTB2027",
+  "nome": "Itaitinga MTB Race 2027",
+  "tipo": "MTB",
+  "inicioInscricoes": "2027-01-01T08:00",
+  "fimInscricoes": "2027-02-01T18:00",
+  "dataEvento": "2027-03-15",
+  "numeroInicialPlaca": 1,
+  "limiteInscricoes": 300,
+  "limitesCategorias": {
+    "CAT-ID-SPORT": 120,
+    "CAT-ID-PRO": 80
+  }
+}
+```
+
+Na listagem `POST /admin/events` com `action: "listar"`, cada evento retorna `max_registrations` e `category_limits`, contendo o ID, nome e limite de cada categoria ativa.
+
+A resposta de `GET /public/categories?evento=...` informa a ocupação geral do evento (`registrationLimit`, `registeredCount`, `availableSlots`, `full`) e, em cada categoria, os mesmos campos de disponibilidade.
+
+**Regras de ocupação:**
+- Cada atleta cadastrado ocupa uma vaga. Uma inscrição em dupla consome duas vagas no total e duas na categoria.
+- Inscrições pendentes de pagamento também reservam vaga, evitando que o sistema aceite mais atletas do que a capacidade definida.
+- Inscrições com status `CANCELADO` ou `CANCELADA` deixam de ocupar vaga.
+- O bloqueio é aplicado diretamente no D1 por triggers, portanto não depende apenas da validação visual do portal.
+- Quando a capacidade é atingida, `POST /public/registrations` retorna HTTP `409` com uma mensagem de limite geral ou de categoria atingido.
+- O campo de limite por categoria fica disponível ao editar o evento depois que as categorias forem cadastradas.
+
 ## 9. Exemplos rápidos com cURL
 
 Consultar categorias:
