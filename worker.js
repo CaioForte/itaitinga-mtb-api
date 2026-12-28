@@ -514,6 +514,7 @@ function obterPeriodoInscricoes(evento, agora = Date.now()) {
 }
 
 async function gerenciarEventos(request, env) {
+  await garantirLimitesInscricoesSchema(env);
   const body = await request.json().catch(() => ({}));
   const admin = await validarSessao(body.token, env);
   if (!admin) return resposta({ sucesso: false, mensagem: "Sessão inválida ou expirada." }, 401);
@@ -521,8 +522,12 @@ async function gerenciarEventos(request, env) {
 
   const action = String(body.action || "listar");
   if (action === "listar") {
-    const r = await env.DB.prepare(`SELECT id, name, type, active, start_date, registration_end_date, event_date, maps_url, whatsapp_group_url, plate_start_number, last_plate_number, created_at FROM events ORDER BY created_at DESC, name`).all();
-    return resposta({ sucesso: true, dados: { eventos: r.results || [] } });
+    const r = await env.DB.prepare(`SELECT id, name, type, active, start_date, registration_end_date, event_date, maps_url, whatsapp_group_url, plate_start_number, last_plate_number, max_registrations, created_at FROM events ORDER BY created_at DESC, name`).all();
+    const eventos = await Promise.all((r.results || []).map(async ev => {
+      const categorias = await env.DB.prepare("SELECT id, name, max_registrations FROM categories WHERE event_id=? AND active=1 ORDER BY name COLLATE NOCASE").bind(ev.id).all();
+      return { ...ev, category_limits: categorias.results || [] };
+    }));
+    return resposta({ sucesso: true, dados: { eventos } });
   }
 
   if (action === "criar" || action === "alterar") {
@@ -535,6 +540,9 @@ async function gerenciarEventos(request, env) {
     const maps = String(body.mapsUrl || "").trim();
     const whatsappGroupUrl = String(body.whatsappGroupUrl || "").trim();
     const numeroInicialPlaca = Number(body.numeroInicialPlaca ?? 1);
+    const limiteGeral = body.limiteInscricoes === "" || body.limiteInscricoes == null ? null : Number(body.limiteInscricoes);
+    const limitesCategorias = body.limitesCategorias && typeof body.limitesCategorias === "object" && !Array.isArray(body.limitesCategorias) ? body.limitesCategorias : {};
+    if (limiteGeral !== null && (!Number.isSafeInteger(limiteGeral) || limiteGeral < 1 || limiteGeral > 1000000)) return resposta({ sucesso: false, mensagem: "O limite geral deve ser um inteiro entre 1 e 1.000.000 ou ficar vazio para ilimitado." }, 400);
     if (!Number.isSafeInteger(numeroInicialPlaca) || numeroInicialPlaca < 1 || numeroInicialPlaca > 999999999) return resposta({ sucesso: false, mensagem: "Informe um número inicial de placa entre 1 e 999.999.999." }, 400);
     if (!/^[A-Z0-9][A-Z0-9_-]{2,39}$/.test(id)) return resposta({ sucesso: false, mensagem: "O código deve ter de 3 a 40 caracteres: letras, números, hífen ou underline." }, 400);
     if (!nome || nome.length > 160) return resposta({ sucesso: false, mensagem: "Informe o nome do evento (até 160 caracteres)." }, 400);
@@ -548,8 +556,8 @@ if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(inicio) || instanteDataHoraEvento(in
     if (action === "criar") {
       const existe = await env.DB.prepare(`SELECT id FROM events WHERE id = ?`).bind(id).first();
       if (existe) return resposta({ sucesso: false, mensagem: "Já existe um evento com esse código." }, 409);
-      await env.DB.prepare(`INSERT INTO events (id, name, type, active, start_date, registration_end_date, event_date, maps_url, whatsapp_group_url, plate_start_number, last_plate_number, created_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`)
-        .bind(id, nome, tipo, inicio || null, encerramento || null, dataEvento || null, maps || null, whatsappGroupUrl || null, numeroInicialPlaca, numeroInicialPlaca - 1).run();
+      await env.DB.prepare(`INSERT INTO events (id, name, type, active, start_date, registration_end_date, event_date, maps_url, whatsapp_group_url, plate_start_number, last_plate_number, max_registrations, created_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`)
+        .bind(id, nome, tipo, inicio || null, encerramento || null, dataEvento || null, maps || null, whatsappGroupUrl || null, numeroInicialPlaca, numeroInicialPlaca - 1, limiteGeral).run();
       return resposta({ sucesso: true, dados: { id } });
     }
 
@@ -557,12 +565,18 @@ if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(inicio) || instanteDataHoraEvento(in
     if (!originalId) return resposta({ sucesso: false, mensagem: "Evento inválido." }, 400);
     if (id !== originalId) return resposta({ sucesso: false, mensagem: "O código do evento não pode ser alterado depois da criação, pois identifica inscrições e dados vinculados." }, 400);
     const result = await env.DB.prepare(`UPDATE events
-      SET name = ?, type = ?, start_date = ?, registration_end_date = ?, event_date = ?, maps_url = ?, whatsapp_group_url = ?,
+      SET name = ?, type = ?, start_date = ?, registration_end_date = ?, event_date = ?, maps_url = ?, whatsapp_group_url = ?, max_registrations = ?,
           plate_start_number = CASE WHEN last_plate_number = plate_start_number - 1 THEN ? ELSE plate_start_number END,
           last_plate_number = CASE WHEN last_plate_number = plate_start_number - 1 THEN ? - 1 ELSE last_plate_number END
       WHERE id = ?`)
-      .bind(nome, tipo, inicio || null, encerramento || null, dataEvento || null, maps || null, whatsappGroupUrl || null, numeroInicialPlaca, numeroInicialPlaca, originalId).run();
+      .bind(nome, tipo, inicio || null, encerramento || null, dataEvento || null, maps || null, whatsappGroupUrl || null, limiteGeral, numeroInicialPlaca, numeroInicialPlaca, originalId).run();
     if (!result.meta?.changes) return resposta({ sucesso: false, mensagem: "Evento não encontrado." }, 404);
+    for (const [categoriaId, valor] of Object.entries(limitesCategorias)) {
+      const limite = valor === "" || valor == null ? null : Number(valor);
+      if (limite !== null && (!Number.isSafeInteger(limite) || limite < 1 || limite > 1000000)) return resposta({ sucesso: false, mensagem: "Os limites por categoria devem ser inteiros entre 1 e 1.000.000 ou ficar vazios para ilimitado." }, 400);
+      const atualizada = await env.DB.prepare("UPDATE categories SET max_registrations=? WHERE id=? AND event_id=?").bind(limite, categoriaId, originalId).run();
+      if (!atualizada.meta?.changes) return resposta({ sucesso: false, mensagem: "Uma das categorias informadas não pertence a este evento ou não está disponível." }, 400);
+    }
     return resposta({ sucesso: true, dados: { id: originalId } });
   }
 
@@ -1638,6 +1652,56 @@ async function validarCodigoAcessoRegistro(registro, codigo) {
   if (!registro?.access_token_hash || !/^[a-f0-9]{64}$/i.test(valor)) return false;
   return compararHashes(String(registro.access_token_hash), await gerarHashToken(valor));
 }
+
+let limitesInscricoesSchemaPromise = null;
+async function garantirLimitesInscricoesSchema(env) {
+  if (!limitesInscricoesSchemaPromise) {
+    limitesInscricoesSchemaPromise = (async () => {
+      for (const tabela of ["events", "categories"]) {
+        const info = await env.DB.prepare(`PRAGMA table_info(${tabela})`).all();
+        if (!(info.results || []).some(c => c.name === "max_registrations")) {
+          try { await env.DB.prepare(`ALTER TABLE ${tabela} ADD COLUMN max_registrations INTEGER`).run(); }
+          catch (e) {
+            const atual = await env.DB.prepare(`PRAGMA table_info(${tabela})`).all();
+            if (!(atual.results || []).some(c => c.name === "max_registrations")) throw e;
+          }
+        }
+      }
+      await env.DB.prepare(`
+        CREATE TRIGGER IF NOT EXISTS trg_registration_capacity_insert
+        BEFORE INSERT ON registrations
+        BEGIN
+          SELECT CASE WHEN (SELECT max_registrations FROM events WHERE id=NEW.event_id) IS NOT NULL
+            AND (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) >=
+                (SELECT max_registrations FROM events WHERE id=NEW.event_id)
+            THEN RAISE(ABORT, 'LIMITE_EVENTO_ATINGIDO') END;
+          SELECT CASE WHEN (SELECT max_registrations FROM categories WHERE id=NEW.category_id AND event_id=NEW.event_id) IS NOT NULL
+            AND (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND category_id=NEW.category_id AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) >=
+                (SELECT max_registrations FROM categories WHERE id=NEW.category_id AND event_id=NEW.event_id)
+            THEN RAISE(ABORT, 'LIMITE_CATEGORIA_ATINGIDO') END;
+        END
+      `).run();
+      await env.DB.prepare(`
+        CREATE TRIGGER IF NOT EXISTS trg_registration_capacity_update
+        BEFORE UPDATE OF event_id, category_id, registration_status ON registrations
+        BEGIN
+          SELECT CASE WHEN UPPER(COALESCE(NEW.registration_status,'')) NOT IN ('CANCELADO','CANCELADA')
+            AND (SELECT max_registrations FROM events WHERE id=NEW.event_id) IS NOT NULL
+            AND (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND id<>OLD.id AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) >=
+                (SELECT max_registrations FROM events WHERE id=NEW.event_id)
+            THEN RAISE(ABORT, 'LIMITE_EVENTO_ATINGIDO') END;
+          SELECT CASE WHEN UPPER(COALESCE(NEW.registration_status,'')) NOT IN ('CANCELADO','CANCELADA')
+            AND (SELECT max_registrations FROM categories WHERE id=NEW.category_id AND event_id=NEW.event_id) IS NOT NULL
+            AND (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND category_id=NEW.category_id AND id<>OLD.id AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) >=
+                (SELECT max_registrations FROM categories WHERE id=NEW.category_id AND event_id=NEW.event_id)
+            THEN RAISE(ABORT, 'LIMITE_CATEGORIA_ATINGIDO') END;
+        END
+      `).run();
+    })().catch(e => { limitesInscricoesSchemaPromise = null; throw e; });
+  }
+  return limitesInscricoesSchemaPromise;
+}
+
 async function garantirColunaIdadeMinimaCategorias(env) {
   if (!colunaIdadeMinimaCategoriasPromise) {
     colunaIdadeMinimaCategoriasPromise = (async () => {
@@ -1660,6 +1724,7 @@ function calcularIdadeNaData_(nascimento, referencia) {
   let idade=ar-a;if(mr<m||(mr===m&&dr<d))idade--;return idade;
 }
 async function cadastrarInscricaoD1(request, env) {
+  await garantirLimitesInscricoesSchema(env);
   await garantirColunaIdadeMinimaCategorias(env);
   await garantirColunaCodigoAcesso(env);
   const body = await request.json();
@@ -2336,6 +2401,8 @@ async function cadastrarInscricaoD1(request, env) {
     );
 
     const mensagemErro = error?.message || String(error);
+    if (/LIMITE_EVENTO_ATINGIDO/.test(mensagemErro)) return resposta({ sucesso: false, mensagem: "O limite geral de inscrições deste evento foi atingido. Não há mais vagas disponíveis." }, 409);
+    if (/LIMITE_CATEGORIA_ATINGIDO/.test(mensagemErro)) return resposta({ sucesso: false, mensagem: "O limite de vagas desta categoria foi atingido. Escolha outra categoria disponível." }, 409);
     if (/UNIQUE constraint failed:\s*registrations\.event_id\s*,\s*registrations\.cpf_normalized/i.test(mensagemErro)) {
       return resposta({
         sucesso: false,
@@ -5595,7 +5662,8 @@ export default {
         await garantirColunaIdadeMinimaCategorias(env);
         const evento = String(url.searchParams.get("evento") || "").trim().toUpperCase();
         if (!evento || evento.length > 100) return resposta({ sucesso: false, mensagem: "Evento inválido." }, 400);
-        const eventoAtivo = await env.DB.prepare("SELECT id, event_date FROM events WHERE id = ? AND active = 1 LIMIT 1").bind(evento).first();
+        await garantirLimitesInscricoesSchema(env);
+        const eventoAtivo = await env.DB.prepare("SELECT id, event_date, max_registrations FROM events WHERE id = ? AND active = 1 LIMIT 1").bind(evento).first();
         if (!eventoAtivo) return resposta({ sucesso: false, mensagem: "Evento não encontrado ou inativo." }, 404);
 
         const partesHoje = new Intl.DateTimeFormat("en-US", {
@@ -5646,8 +5714,13 @@ export default {
                 ? Number(tabelaPreco?.local_amount_cents ?? tabelaPreco?.general_amount_cents ?? 0)
                 : Number(tabelaPreco?.general_amount_cents ?? 0));
 
+          const ocupacaoCategoria = await env.DB.prepare("SELECT COUNT(*) AS total FROM registrations WHERE event_id=? AND category_id=? AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')").bind(evento,c.id).first();
           categorias.push({
             id: c.id,
+            registrationLimit: c.max_registrations == null ? null : Number(c.max_registrations),
+            registeredCount: Number(ocupacaoCategoria?.total || 0),
+            availableSlots: c.max_registrations == null ? null : Math.max(0, Number(c.max_registrations) - Number(ocupacaoCategoria?.total || 0)),
+            full: c.max_registrations != null && Number(ocupacaoCategoria?.total || 0) >= Number(c.max_registrations),
             name: c.name,
             routeId: c.route_id || "",
             routeName: c.route_name || "",
@@ -5669,7 +5742,10 @@ export default {
               c.route_name ? "Percurso: " + c.route_name + (c.route_distance_km ? " • " + Number(c.route_distance_km) + " km" : "") : ""].filter(Boolean).join(" • ")
           });
         }
-        return resposta({ sucesso: true, dados: { evento, eventDate: eventoAtivo.event_date || null, categorias } });
+        const ocupacaoGeral = await env.DB.prepare("SELECT COUNT(*) AS total FROM registrations WHERE event_id=? AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')").bind(evento).first();
+        const inscritosGeral = Number(ocupacaoGeral?.total || 0);
+        const limiteGeralAtual = eventoAtivo.max_registrations == null ? null : Number(eventoAtivo.max_registrations);
+        return resposta({ sucesso: true, dados: { evento, eventDate: eventoAtivo.event_date || null, registrationLimit: limiteGeralAtual, registeredCount: inscritosGeral, availableSlots: limiteGeralAtual == null ? null : Math.max(0, limiteGeralAtual - inscritosGeral), full: limiteGeralAtual != null && inscritosGeral >= limiteGeralAtual, categorias } });
       }
 
       if (url.pathname === "/health" && request.method === "GET") {
