@@ -540,7 +540,8 @@ async function gerenciarEventos(request, env) {
     const maps = String(body.mapsUrl || "").trim();
     const whatsappGroupUrl = String(body.whatsappGroupUrl || "").trim();
     const numeroInicialPlaca = Number(body.numeroInicialPlaca ?? 1);
-    const limiteGeral = body.limiteInscricoes === "" || body.limiteInscricoes == null ? null : Number(body.limiteInscricoes);
+    const temLimiteGeral = Object.prototype.hasOwnProperty.call(body, "limiteInscricoes");
+    const limiteGeral = !temLimiteGeral || body.limiteInscricoes === "" || body.limiteInscricoes == null ? null : Number(body.limiteInscricoes);
     const limitesCategorias = body.limitesCategorias && typeof body.limitesCategorias === "object" && !Array.isArray(body.limitesCategorias) ? body.limitesCategorias : {};
     if (limiteGeral !== null && (!Number.isSafeInteger(limiteGeral) || limiteGeral < 1 || limiteGeral > 1000000)) return resposta({ sucesso: false, mensagem: "O limite geral deve ser um inteiro entre 1 e 1.000.000 ou ficar vazio para ilimitado." }, 400);
     if (!Number.isSafeInteger(numeroInicialPlaca) || numeroInicialPlaca < 1 || numeroInicialPlaca > 999999999) return resposta({ sucesso: false, mensagem: "Informe um número inicial de placa entre 1 e 999.999.999." }, 400);
@@ -565,11 +566,11 @@ if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(inicio) || instanteDataHoraEvento(in
     if (!originalId) return resposta({ sucesso: false, mensagem: "Evento inválido." }, 400);
     if (id !== originalId) return resposta({ sucesso: false, mensagem: "O código do evento não pode ser alterado depois da criação, pois identifica inscrições e dados vinculados." }, 400);
     const result = await env.DB.prepare(`UPDATE events
-      SET name = ?, type = ?, start_date = ?, registration_end_date = ?, event_date = ?, maps_url = ?, whatsapp_group_url = ?, max_registrations = ?,
+      SET name = ?, type = ?, start_date = ?, registration_end_date = ?, event_date = ?, maps_url = ?, whatsapp_group_url = ?, max_registrations = CASE WHEN ? = 1 THEN ? ELSE max_registrations END,
           plate_start_number = CASE WHEN last_plate_number = plate_start_number - 1 THEN ? ELSE plate_start_number END,
           last_plate_number = CASE WHEN last_plate_number = plate_start_number - 1 THEN ? - 1 ELSE last_plate_number END
       WHERE id = ?`)
-      .bind(nome, tipo, inicio || null, encerramento || null, dataEvento || null, maps || null, whatsappGroupUrl || null, limiteGeral, numeroInicialPlaca, numeroInicialPlaca, originalId).run();
+      .bind(nome, tipo, inicio || null, encerramento || null, dataEvento || null, maps || null, whatsappGroupUrl || null, temLimiteGeral ? 1 : 0, limiteGeral, numeroInicialPlaca, numeroInicialPlaca, originalId).run();
     if (!result.meta?.changes) return resposta({ sucesso: false, mensagem: "Evento não encontrado." }, 404);
     for (const [categoriaId, valor] of Object.entries(limitesCategorias)) {
       const limite = valor === "" || valor == null ? null : Number(valor);
