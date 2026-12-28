@@ -555,7 +555,7 @@ Na listagem `POST /admin/events` com `action: "listar"`, cada evento retorna `ma
 
 A resposta de `GET /public/categories?evento=...` informa a ocupação geral do evento (`registrationLimit`, `registeredCount`, `availableSlots`, `full`) e, em cada categoria, os mesmos campos de disponibilidade.
 
-**Regras de ocupação:**
+O Worker prepara o schema automaticamente e de forma idempotente: adiciona as colunas de limite, cria os índices de ocupação e instala os triggers de proteção no D1 antes de listar/alterar eventos, consultar categorias públicas ou inserir inscrições. Não é necessário executar uma migration manual para ativar esse recurso.\n\n**Regras de ocupação:**
 - Cada atleta cadastrado ocupa uma vaga. Uma inscrição em dupla consome duas vagas no total e duas na categoria.
 - Inscrições pendentes de pagamento também reservam vaga, evitando que o sistema aceite mais atletas do que a capacidade definida.
 - Inscrições com status `CANCELADO` ou `CANCELADA` deixam de ocupar vaga.
