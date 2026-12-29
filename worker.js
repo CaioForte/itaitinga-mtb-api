@@ -710,13 +710,18 @@ async function obterFotoRetiradaKit(request, env) {
   if (!admin) return resposta({sucesso:false,mensagem:"Sessão inválida ou expirada."},401);
   const evento=String(body.evento||"").trim().toUpperCase();
   if (!evento || !(await acessoEventoPermitido(admin,evento,env))) return resposta({sucesso:false,mensagem:"Você não possui acesso a este evento."},403);
-  const row=await env.DB.prepare("SELECT drive_file_id,mime_type,photo_name FROM kit_pickups WHERE registration_id=? AND event_id=? LIMIT 1").bind(String(body.registration_id||""),evento).first();
+  const row=await env.DB.prepare(`
+    SELECT k.drive_file_id,k.mime_type,k.photo_name,r.registration_number
+    FROM kit_pickups k
+    INNER JOIN registrations r ON r.id=k.registration_id AND r.event_id=k.event_id
+    WHERE k.registration_id=? AND k.event_id=? LIMIT 1
+  `).bind(String(body.registration_id||""),evento).first();
   if (!row) return resposta({sucesso:false,mensagem:"Foto de retirada não encontrada."},404);
   if (!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET) return resposta({sucesso:false,mensagem:"Integração com Google Drive não configurada."},503);
   try {
     const upstream=await fetch(env.GAS_WEBAPP_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},
       body:JSON.stringify({action:"getKitPickupPhotoWorker",internalSecret:env.GAS_UPLOAD_SECRET,eventId:evento,
-        registrationId:String(body.registration_id||""),fileId:row.drive_file_id}),redirect:"follow"});
+        registrationId:String(body.registration_id||""),registrationNumber:row.registration_number,fileId:row.drive_file_id}),redirect:"follow"});
     const result=await upstream.json();
     if (!upstream.ok || !result.sucesso || !result.dados?.base64) return resposta({sucesso:false,mensagem:result.mensagem||"Não foi possível carregar a foto."},502);
     return resposta({sucesso:true,dados:{base64:result.dados.base64,mimeType:result.dados.mimeType||row.mime_type,nome:result.dados.nome||row.photo_name}});
