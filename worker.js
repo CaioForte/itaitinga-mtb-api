@@ -644,6 +644,24 @@ async function gerenciarRetiradaKits(request, env) {
   if (!(pickupColumns.results || []).some(column => column.name === "picked_up_by_name")) {
     await env.DB.prepare("ALTER TABLE kit_pickups ADD COLUMN picked_up_by_name TEXT").run();
   }
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS kit_pickup_audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id TEXT NOT NULL,
+      registration_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      performed_by_id TEXT,
+      performed_by_name TEXT NOT NULL,
+      performed_by_email TEXT,
+      picked_up_by_name TEXT,
+      photo_name TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `).run();
+  await env.DB.prepare(`
+    CREATE INDEX IF NOT EXISTS idx_kit_pickup_audit_event_registration
+    ON kit_pickup_audit (event_id, registration_id, created_at)
+  `).run();
 
   const action = String(body.action || "listar");
   if (action === "listar") {
@@ -716,13 +734,25 @@ async function gerenciarRetiradaKits(request, env) {
     if (!upstream.ok || !result.sucesso || !result.dados?.fileId) return resposta({sucesso:false,mensagem:result.mensagem||"Não foi possível salvar a foto no Google Drive."},502);
     const actorName=String(admin.name||admin.email||"Administrador");
     const actorId=String(admin.id||"");
-    const saved=await env.DB.prepare(`
-      INSERT OR IGNORE INTO kit_pickups
-      (registration_id,event_id,drive_file_id,photo_name,mime_type,photo_size,delivered_by_id,delivered_by_name,delivered_by_email,picked_up_by_name,delivered_at,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
-    `).bind(registrationId,evento,result.dados.fileId,fileName,mime,bytes.length,actorId,actorName,String(admin.email||""),pickedUpByName).run();
-    if (!saved.meta?.changes) return resposta({sucesso:false,mensagem:"A retirada já foi registrada por outro usuário."},409);
-    return resposta({sucesso:true,mensagem:"Retirada registrada com foto.",dados:{registration_id:registrationId,entreguePor:actorName}});
+    const saved=await env.DB.batch([
+      env.DB.prepare(`
+        INSERT OR IGNORE INTO kit_pickups
+        (registration_id,event_id,drive_file_id,photo_name,mime_type,photo_size,delivered_by_id,delivered_by_name,delivered_by_email,picked_up_by_name,delivered_at,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+      `).bind(registrationId,evento,result.dados.fileId,fileName,mime,bytes.length,actorId,actorName,String(admin.email||""),pickedUpByName),
+      env.DB.prepare(`
+        INSERT INTO kit_pickup_audit
+        (event_id,registration_id,action,performed_by_id,performed_by_name,performed_by_email,picked_up_by_name,photo_name)
+        SELECT ?,?, 'KIT_RETIRADO', ?,?,?,?,?,?
+        WHERE changes() > 0
+      `.bind(evento,registrationId,actorId,actorName,String(admin.email||""),pickedUpByName,fileName)
+    ]);
+    if (!saved?.[0]?.meta?.changes) return resposta({sucesso:false,mensagem:"A retirada já foi registrada por outro usuário."},409);
+    if (!saved?.[1]?.meta?.changes) {
+      console.error("RETIRADA REGISTRADA SEM AUDITORIA:", { evento, registrationId, actorId });
+      return resposta({sucesso:false,mensagem:"A retirada foi registrada, mas não foi possível concluir a auditoria. Avise o administrador principal."},500);
+    }
+    return resposta({sucesso:true,mensagem:"Retirada registrada com foto e auditoria.",dados:{registration_id:registrationId,entreguePor:actorName}});
   }
   return resposta({sucesso:false,mensagem:"Ação de retirada de kits inválida."},400);
 }
