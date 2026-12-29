@@ -6115,13 +6115,15 @@ async function gerenciarRevisaoDocumentos(request, env) {
     const eventInfo=await env.DB.prepare("SELECT registration_end_date FROM events WHERE id=? LIMIT 1").bind(evento).first();
     let prazo;try{prazo=prazoReenvioDocumento_(eventInfo?.registration_end_date);}catch(e){return resposta({sucesso:false,mensagem:e.message},409);}
     await env.DB.prepare("UPDATE registration_document_reviews SET status='RECUSADO',reason=?,deadline_date=?,reviewed_by_id=?,reviewed_by_name=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=? AND status='PENDENTE'").bind(motivo,prazo,admin.id,admin.name||admin.email||'Administrador',reviewId).run();
+    let notificacaoEnviada=false;
     try {
-      await notificarRevisaoDocumento_(env,{nome:item.name,email:item.email,evento,numeroInscricao:item.registration_number,categoria:item.category_name,tipoDocumento:item.document_type,motivo,prazo});
+      const aviso=await notificarRevisaoDocumento_(env,{nome:item.name,email:item.email,evento,numeroInscricao:item.registration_number,categoria:item.category_name,tipoDocumento:item.document_type,motivo,prazo});
+      notificacaoEnviada=aviso.enviado===true;
     } catch(error) {
       console.error('Falha ao notificar recusa documental:',error?.message||String(error));
       return resposta({sucesso:true,mensagem:'Documento recusado e prazo registrado, mas o aviso por e-mail não foi enviado. Verifique a integração de e-mail.',dados:{prazo,notificacaoEnviada:false}});
     }
-    return resposta({sucesso:true,mensagem:'Documento recusado. O atleta foi avisado por e-mail.',dados:{prazo,notificacaoEnviada:Boolean(item.email)}});
+    return resposta({sucesso:true,mensagem:notificacaoEnviada?'Documento recusado. O atleta foi avisado por e-mail.':'Documento recusado e prazo registrado. O atleta não possui e-mail cadastrado.',dados:{prazo,notificacaoEnviada}});
   } else return resposta({sucesso:false,mensagem:'Ação de revisão inválida.'},400);
   if(action==='aprovar'||action==='aprovar_documento'){
     try{await notificarRevisaoDocumento_(env,{nome:item.name,email:item.email,evento,numeroInscricao:item.registration_number,categoria:item.category_name,tipoDocumento:item.document_type,aprovado:true});}
