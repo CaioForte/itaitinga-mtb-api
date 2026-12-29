@@ -5893,6 +5893,25 @@ export default {
     const response = await (async () => {
       const url = new URL(request.url);
       try {
+      if (url.pathname.startsWith("/admin/") || url.pathname.startsWith("/checklist/")) {
+        await garantirColunaAcessoRetiradaKits(env);
+        const rotasPermitidasPerfilKits = new Set([
+          "/admin/login", "/admin/logout", "/admin/me",
+          "/admin/kit-pickups", "/admin/kit-pickup-photo"
+        ]);
+        if (!rotasPermitidasPerfilKits.has(url.pathname)) {
+          const bodyAcesso = await request.clone().json().catch(() => ({}));
+          const authHeader = String(request.headers.get("Authorization") || "");
+          const bearer = authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "";
+          const tokenAcesso = String(bodyAcesso.token || url.searchParams.get("token") || bearer || "");
+          if (tokenAcesso) {
+            const adminAcesso = await validarSessao(tokenAcesso, env);
+            if (adminAcesso && Number(adminAcesso.kit_pickup_only || 0) === 1) {
+              return resposta({ sucesso: false, mensagem: "Seu perfil possui acesso exclusivo à retirada de kits." }, 403);
+            }
+          }
+        }
+      }
 
       if (url.pathname === "/public/assistant" && request.method === "POST") {
         const limiteAssistente = await verificarLimiteApiPublica(request, env, "assistant-chat", 12, 60000, 300000);
