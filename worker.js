@@ -450,6 +450,7 @@ async function fazerLogin(request, env) {
 
         email: admin.email,
         isSuperadmin: Number(admin.is_superadmin || 0) === 1,
+        kitPickupOnly: Number(admin.kit_pickup_only || 0) === 1,
         eventos: eventosPermitidos
 
       },
@@ -1069,7 +1070,7 @@ async function gerenciarUsuarios(request, env) {
   const action = String(body.action || "listar");
   if (action === "listar") {
     const [usuarios, eventos] = await Promise.all([
-      env.DB.prepare(`SELECT id, name, email, active, is_superadmin, created_at FROM admins ORDER BY name`).all(),
+      env.DB.prepare(`SELECT id, name, email, active, is_superadmin, COALESCE(kit_pickup_only, 0) AS kit_pickup_only, created_at FROM admins ORDER BY name`).all(),
       env.DB.prepare(`SELECT id, name, type, active FROM events ORDER BY name`).all()
     ]);
     const acessos = await env.DB.prepare(`SELECT admin_id, event_id FROM admin_event_access`).all();
@@ -1084,6 +1085,7 @@ async function gerenciarUsuarios(request, env) {
         ativo: Number(u.active) === 1 ? "SIM" : "NÃO",
         criadoEm: u.created_at || "",
         isSuperadmin: Number(u.is_superadmin || 0) === 1,
+        kitPickupOnly: Number(u.kit_pickup_only || 0) === 1,
         eventos: Number(u.is_superadmin || 0) === 1 ? (eventos.results || []).map(e => e.id) : (porUsuario.get(u.id) || [])
       })),
       eventos: eventos.results || []
@@ -1095,6 +1097,7 @@ async function gerenciarUsuarios(request, env) {
     const email = String(body.email || "").trim().toLowerCase();
     const senha = String(body.senha || "");
     const eventos = Array.isArray(body.eventos) ? [...new Set(body.eventos.map(x => String(x)))] : [];
+    const kitPickupOnly = body.kitPickupOnly === true ? 1 : 0;
     if (!nome || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return resposta({ sucesso: false, mensagem: "Informe um nome e um e-mail válido." }, 400);
     if (senha.length < 6) return resposta({ sucesso: false, mensagem: "A senha deve ter pelo menos 6 caracteres." }, 400);
     if (!eventos.length) return resposta({ sucesso: false, mensagem: "Selecione ao menos um evento para o usuário." }, 400);
@@ -1106,7 +1109,7 @@ async function gerenciarUsuarios(request, env) {
     const salt = crypto.getRandomValues(new Uint8Array(16));
     const saltHex = bytesParaHex(salt);
     const hash = await gerarHashSenha(senha, salt);
-    const statements = [env.DB.prepare(`INSERT INTO admins (id, name, email, password_hash, password_salt, active, is_superadmin, created_at) VALUES (?, ?, ?, ?, ?, 1, 0, CURRENT_TIMESTAMP)`).bind(id, nome, email, hash, saltHex)];
+    const statements = [env.DB.prepare(`INSERT INTO admins (id, name, email, password_hash, password_salt, active, is_superadmin, kit_pickup_only, created_at) VALUES (?, ?, ?, ?, ?, 1, 0, ?, CURRENT_TIMESTAMP)`).bind(id, nome, email, hash, saltHex, kitPickupOnly)];
     for (const eventId of eventos) statements.push(env.DB.prepare(`INSERT INTO admin_event_access (admin_id, event_id) VALUES (?, ?)`).bind(id, eventId));
     await env.DB.batch(statements);
     return resposta({ sucesso: true, dados: { id } });
@@ -1119,14 +1122,16 @@ async function gerenciarUsuarios(request, env) {
     if (!id) return resposta({ sucesso: false, mensagem: "Usuário inválido." }, 400);
     if (senha && senha.length < 6) return resposta({ sucesso: false, mensagem: "A senha deve ter pelo menos 6 caracteres." }, 400);
     if (!eventos || !eventos.length) return resposta({ sucesso: false, mensagem: "Selecione ao menos um evento para o usuário." }, 400);
-    const alvo = await env.DB.prepare(`SELECT id, is_superadmin FROM admins WHERE id = ?`).bind(id).first();
+    const alvo = await env.DB.prepare(`SELECT id, is_superadmin, COALESCE(kit_pickup_only, 0) AS kit_pickup_only FROM admins WHERE id = ?`).bind(id).first();
     if (!alvo) return resposta({ sucesso: false, mensagem: "Usuário não encontrado." }, 404);
     if (Number(alvo.is_superadmin || 0) === 1) return resposta({ sucesso: false, mensagem: "O acesso do administrador principal não pode ser alterado por este formulário." }, 403);
     const existentes = await env.DB.prepare(`SELECT id FROM events WHERE id IN (${eventos.map(() => "?").join(",")}) AND active = 1`).bind(...eventos).all();
     if ((existentes.results || []).length !== eventos.length) return resposta({ sucesso: false, mensagem: "Um ou mais eventos selecionados não existem ou estão inativos." }, 400);
+    const kitPickupOnly = typeof body.kitPickupOnly === "boolean" ? (body.kitPickupOnly ? 1 : 0) : Number(alvo.kit_pickup_only || 0);
     const statements = [
       env.DB.prepare(`DELETE FROM admin_event_access WHERE admin_id = ?`).bind(id),
-      env.DB.prepare(`DELETE FROM sessions WHERE admin_id = ?`).bind(id)
+      env.DB.prepare(`DELETE FROM sessions WHERE admin_id = ?`).bind(id),
+      env.DB.prepare(`UPDATE admins SET kit_pickup_only = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).bind(kitPickupOnly, id)
     ];
     if (senha) {
       const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -1209,6 +1214,7 @@ async function verificarSessao(request, env) {
         nome: admin.name,
         email: admin.email,
         isSuperadmin: Number(admin.is_superadmin || 0) === 1,
+        kitPickupOnly: Number(admin.kit_pickup_only || 0) === 1,
         eventos: eventosPermitidos
       }
     }
