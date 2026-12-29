@@ -5319,24 +5319,44 @@ function listarAnexosInscricaoWorker_(body) {
 function obterAnexoInscricaoWorker_(body) {
   const numero = String(body.numero || "").trim();
   const fileId = String(body.fileId || "").trim();
-  if (!fileId) throw new Error("Arquivo não informado.");
-  const folder = obterPastaInscricaoWorker_(body.evento, numero, false);
-  if (!folder) throw new Error("Pasta da inscrição não encontrada.");
-  const files = folder.getFiles();
+  const evento = String(body.evento || "").trim().toUpperCase();
+  if (!fileId || !evento || !numero) throw new Error("Arquivo, evento e inscrição são obrigatórios.");
+
+  // O Worker só chama esta função após validar no D1 que o fileId está
+  // vinculado a uma registration_documents da inscrição e do evento.
+  // Primeiro tentamos a pasta padrão; no reenvio documental, aceitamos
+  // também o arquivo pelo ID privado do Drive para compatibilidade com
+  // arquivos que tenham sido gravados em uma pasta herdada/alternativa.
   let arquivo = null;
-  while (files.hasNext()) {
-    const candidato = files.next();
-    if (candidato.getId() === fileId) {
-      arquivo = candidato;
-      break;
+  const folder = obterPastaInscricaoWorker_(evento, numero, false);
+  if (folder) {
+    const files = folder.getFiles();
+    while (files.hasNext()) {
+      const candidato = files.next();
+      if (candidato.getId() === fileId) {
+        arquivo = candidato;
+        break;
+      }
     }
   }
-  if (!arquivo) throw new Error("O arquivo não pertence à inscrição informada.");
+  if (!arquivo) {
+    try {
+      arquivo = DriveApp.getFileById(fileId);
+      if (arquivo.isTrashed()) arquivo = null;
+    } catch (_) {
+      arquivo = null;
+    }
+  }
+  if (!arquivo) throw new Error("O arquivo não está disponível no Google Drive.");
+
   const blob = arquivo.getBlob();
+  const mimeType = String(blob.getContentType() || arquivo.getMimeType() || "application/octet-stream").toLowerCase();
+  const permitidos = ["application/pdf", "image/jpeg", "image/png", "image/webp"];
+  if (!permitidos.includes(mimeType)) throw new Error("Tipo de arquivo não permitido para visualização.");
   const bytes = blob.getBytes();
   return {
     nome: arquivo.getName(),
-    mimeType: blob.getContentType() || arquivo.getMimeType() || "application/octet-stream",
+    mimeType: mimeType,
     tamanho: bytes.length,
     base64: Utilities.base64Encode(bytes)
   };
