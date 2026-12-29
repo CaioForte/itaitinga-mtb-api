@@ -1677,7 +1677,7 @@ async function garantirLimitesInscricoesSchema(env) {
       await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_registrations_capacity_event ON registrations(event_id, payment_status, registration_status)").run();
       await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_registrations_capacity_category ON registrations(event_id, category_id, payment_status, registration_status)").run();
 
-      // Recria os gatilhos para aplicar a regra de capacidade somente a pagamentos confirmados.
+      // A ocupação considera pagamentos confirmados; cada novo cadastro valida previamente todas as vagas necessárias.
       await env.DB.prepare("DROP TRIGGER IF EXISTS trg_registration_capacity_insert").run();
       await env.DB.prepare("DROP TRIGGER IF EXISTS trg_registration_capacity_update").run();
       await env.DB.prepare("DROP TRIGGER IF EXISTS trg_registration_capacity_reservation_insert").run();
