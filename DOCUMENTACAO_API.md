@@ -559,6 +559,7 @@ O Worker prepara o schema automaticamente e de forma idempotente: adiciona as co
 
 **Regras de ocupação:**
 - Somente registros com `payment_status = 'PAGO'` e inscrição não cancelada entram na contagem de vagas.
+- Inscrições de cortesia também ocupam vaga: embora não gerem cobrança financeira, são registradas com `payment_status = 'PAGO'` e entram na mesma contagem. Isso não significa que gerem valor arrecadado.
 - Cada atleta pago ocupa uma vaga. Uma dupla com os dois atletas pagos consome duas vagas no total e duas na categoria.
 - Inscrições pendentes de pagamento não reservam vagas; canceladas também não ocupam vagas.
 - A consulta pública de categorias apresenta a ocupação e a disponibilidade com base exclusivamente nos pagamentos confirmados.
