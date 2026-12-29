@@ -600,6 +600,132 @@ if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(inicio) || instanteDataHoraEvento(in
 }
 
 
+async function gerenciarRetiradaKits(request, env) {
+  const body = await request.json().catch(() => ({}));
+  const admin = await validarSessao(body.token, env);
+  if (!admin) return resposta({ sucesso:false, mensagem:"Sessão inválida ou expirada." },401);
+  const evento = String(body.evento || "").trim().toUpperCase();
+  if (!evento || !(await acessoEventoPermitido(admin,evento,env))) {
+    return resposta({ sucesso:false,mensagem:"Você não possui acesso a este evento." },403);
+  }
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS kit_pickups (
+      registration_id TEXT PRIMARY KEY,
+      event_id TEXT NOT NULL,
+      drive_file_id TEXT NOT NULL,
+      photo_name TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      photo_size INTEGER NOT NULL,
+      delivered_by_id TEXT,
+      delivered_by_name TEXT NOT NULL,
+      delivered_by_email TEXT,
+      delivered_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `).run();
+
+  const action = String(body.action || "listar");
+  if (action === "listar") {
+    const result = await env.DB.prepare(`
+      SELECT r.id,r.registration_number,r.plate_number,r.name,r.cpf,r.category_name,
+        r.payment_status,r.is_courtesy,r.pair_id,
+        k.drive_file_id,k.photo_name,k.mime_type,k.photo_size,k.delivered_by_name,k.delivered_by_email,k.delivered_at
+      FROM registrations r
+      LEFT JOIN kit_pickups k ON k.registration_id=r.id AND k.event_id=r.event_id
+      WHERE r.event_id=?
+        AND (UPPER(TRIM(r.payment_status))='PAGO' OR COALESCE(r.is_courtesy,0)=1)
+        AND UPPER(TRIM(COALESCE(r.registration_status,''))) NOT IN ('CANCELADO','CANCELADA')
+        AND UPPER(TRIM(COALESCE(r.payment_status,''))) NOT IN ('CANCELADO','CANCELADA')
+      ORDER BY CASE WHEN k.registration_id IS NULL THEN 0 ELSE 1 END, r.name COLLATE NOCASE
+    `).bind(evento).all();
+    const rows = result.results || [];
+    const total = rows.length;
+    const retirados = rows.filter(x=>x.drive_file_id).length;
+    return resposta({sucesso:true,dados:{atletas:rows.map(x=>({
+      id:x.id,numeroInscricao:x.registration_number,numeroPlaca:x.plate_number==null?"":String(x.plate_number),
+      nome:x.name,cpf:x.cpf,categoria:x.category_name,pagamento:x.payment_status,
+      cortesia:Number(x.is_courtesy||0)===1,pairId:x.pair_id||"",
+      retirado:Boolean(x.drive_file_id),fotoNome:x.photo_name||"",
+      entreguePor:x.delivered_by_name||"",entreguePorEmail:x.delivered_by_email||"",entregueEm:x.delivered_at||""
+    })),resumo:{total,retirados,pendentes:total-retirados}}});
+  }
+
+  if (action === "registrar") {
+    const registrationId = String(body.registration_id || "").trim();
+    const mime = String(body.mime_type || "").toLowerCase();
+    const fileBase64 = String(body.file_base64 || "");
+    if (!registrationId) return resposta({sucesso:false,mensagem:"Atleta inválido."},400);
+    if (!["image/jpeg","image/png","image/webp"].includes(mime)) return resposta({sucesso:false,mensagem:"Envie uma foto JPG, PNG ou WEBP."},400);
+    if (!fileBase64 || fileBase64.length>7_000_000) return resposta({sucesso:false,mensagem:"Foto vazia ou maior que 5 MB."},400);
+    let bytes;
+    try { const binary=atob(fileBase64); bytes=Uint8Array.from(binary,ch=>ch.charCodeAt(0)); }
+    catch { return resposta({sucesso:false,mensagem:"Arquivo de foto inválido."},400); }
+    if (!bytes.length || bytes.length>5*1024*1024) return resposta({sucesso:false,mensagem:"A foto deve ter no máximo 5 MB."},400);
+    const starts = sig => sig.every((v,i)=>bytes[i]===v);
+    const valid = mime==="image/jpeg" ? starts([0xFF,0xD8,0xFF]) :
+      mime==="image/png" ? starts([0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A]) :
+      starts([0x52,0x49,0x46,0x46]) && String.fromCharCode(...bytes.slice(8,12))==="WEBP";
+    if (!valid) return resposta({sucesso:false,mensagem:"O conteúdo não corresponde ao formato da foto."},400);
+    const athlete = await env.DB.prepare(`
+      SELECT id,registration_number,name,cpf,payment_status,is_courtesy,registration_status
+      FROM registrations WHERE id=? AND event_id=? LIMIT 1
+    `).bind(registrationId,evento).first();
+    if (!athlete) return resposta({sucesso:false,mensagem:"Inscrição não encontrada neste evento."},404);
+    const paid = String(athlete.payment_status||"").trim().toUpperCase()==="PAGO" || Number(athlete.is_courtesy||0)===1;
+    const canceled = ["CANCELADO","CANCELADA"].includes(String(athlete.payment_status||"").trim().toUpperCase()) ||
+      ["CANCELADO","CANCELADA"].includes(String(athlete.registration_status||"").trim().toUpperCase());
+    if (!paid || canceled) return resposta({sucesso:false,mensagem:"A retirada está disponível somente para atletas pagos ou cortesia."},409);
+    const existing = await env.DB.prepare("SELECT registration_id FROM kit_pickups WHERE registration_id=? AND event_id=?").bind(registrationId,evento).first();
+    if (existing) return resposta({sucesso:false,mensagem:"A retirada deste kit já foi registrada."},409);
+    if (!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET) return resposta({sucesso:false,mensagem:"Integração com Google Drive não configurada no Worker."},503);
+    const safeNumber = String(athlete.registration_number||"").replace(/[^A-Za-z0-9_-]/g,"").slice(0,80);
+    const fileName = `Retirada-kit-${safeNumber}-${Date.now()}.${mime==="image/png"?"png":mime==="image/webp"?"webp":"jpg"}`;
+    let upstream,result;
+    try {
+      upstream=await fetch(env.GAS_WEBAPP_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},
+        body:JSON.stringify({action:"uploadKitPickupPhotoWorker",internalSecret:env.GAS_UPLOAD_SECRET,eventId:evento,
+          registrationId,registrationNumber:athlete.registration_number,fileName,mimeType:mime,fileBase64}),redirect:"follow"});
+      result=await upstream.json();
+    } catch(error) {
+      console.error("ERRO NO UPLOAD DA FOTO DE RETIRADA:",error?.message||String(error));
+      return resposta({sucesso:false,mensagem:"Falha na comunicação com o Google Drive."},502);
+    }
+    if (!upstream.ok || !result.sucesso || !result.dados?.fileId) return resposta({sucesso:false,mensagem:result.mensagem||"Não foi possível salvar a foto no Google Drive."},502);
+    const actorName=String(admin.name||admin.email||"Administrador");
+    const actorId=String(admin.id||"");
+    const saved=await env.DB.prepare(`
+      INSERT OR IGNORE INTO kit_pickups
+      (registration_id,event_id,drive_file_id,photo_name,mime_type,photo_size,delivered_by_id,delivered_by_name,delivered_by_email,delivered_at,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+    `).bind(registrationId,evento,result.dados.fileId,fileName,mime,bytes.length,actorId,actorName,String(admin.email||"")).run();
+    if (!saved.meta?.changes) return resposta({sucesso:false,mensagem:"A retirada já foi registrada por outro usuário."},409);
+    return resposta({sucesso:true,mensagem:"Retirada registrada com foto.",dados:{registration_id:registrationId,entreguePor:actorName}});
+  }
+  return resposta({sucesso:false,mensagem:"Ação de retirada de kits inválida."},400);
+}
+
+async function obterFotoRetiradaKit(request, env) {
+  const body=await request.json().catch(()=>({}));
+  const admin=await validarSessao(body.token,env);
+  if (!admin) return resposta({sucesso:false,mensagem:"Sessão inválida ou expirada."},401);
+  const evento=String(body.evento||"").trim().toUpperCase();
+  if (!evento || !(await acessoEventoPermitido(admin,evento,env))) return resposta({sucesso:false,mensagem:"Você não possui acesso a este evento."},403);
+  const row=await env.DB.prepare("SELECT drive_file_id,mime_type,photo_name FROM kit_pickups WHERE registration_id=? AND event_id=? LIMIT 1").bind(String(body.registration_id||""),evento).first();
+  if (!row) return resposta({sucesso:false,mensagem:"Foto de retirada não encontrada."},404);
+  if (!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET) return resposta({sucesso:false,mensagem:"Integração com Google Drive não configurada."},503);
+  try {
+    const upstream=await fetch(env.GAS_WEBAPP_URL,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},
+      body:JSON.stringify({action:"getKitPickupPhotoWorker",internalSecret:env.GAS_UPLOAD_SECRET,eventId:evento,
+        registrationId:String(body.registration_id||""),fileId:row.drive_file_id}),redirect:"follow"});
+    const result=await upstream.json();
+    if (!upstream.ok || !result.sucesso || !result.dados?.base64) return resposta({sucesso:false,mensagem:result.mensagem||"Não foi possível carregar a foto."},502);
+    return resposta({sucesso:true,dados:{base64:result.dados.base64,mimeType:result.dados.mimeType||row.mime_type,nome:result.dados.nome||row.photo_name}});
+  } catch(error) {
+    console.error("ERRO AO CONSULTAR FOTO DE RETIRADA:",error?.message||String(error));
+    return resposta({sucesso:false,mensagem:"Falha na comunicação com o Google Drive."},502);
+  }
+}
+
 async function gerenciarChecklists(request, env) {
   const body = await request.json().catch(() => ({}));
   const admin = await validarSessao(body.token, env);
@@ -5899,6 +6025,15 @@ export default {
       if (url.pathname === "/admin/users" && request.method === "POST") {
         return await gerenciarUsuarios(request, env);
       }
+      if (url.pathname === "/admin/kit-pickups" && request.method === "POST") {
+        const acessoNegado = await validarAcessoEventoRequisicao(request, env);
+        if (acessoNegado) return acessoNegado;
+        return await gerenciarRetiradaKits(request, env);
+      }
+      if (url.pathname === "/admin/kit-pickup-photo" && request.method === "POST") {
+        return await obterFotoRetiradaKit(request, env);
+      }
+
       if (url.pathname === "/admin/checklists" && request.method === "POST") {
         const acessoNegado = await validarAcessoEventoRequisicao(request, env);
         if (acessoNegado) return acessoNegado;
