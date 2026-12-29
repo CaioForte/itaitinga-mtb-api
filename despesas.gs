@@ -317,17 +317,16 @@ function uploadAnexoDespesa_(body, sessaoValidadaPeloWorker) {
   const numero = Number(body.numero || 0);
   const evento = String(body.evento || "").trim().toUpperCase();
   const nomeOriginal = String(body.nome || "arquivo").trim();
-  const mimeType = String(body.mimeType || "application/octet-stream").trim();
+  const mimeType = String(body.mimeType || "application/octet-stream").trim().toLowerCase();
   const base64 = String(body.arquivoBase64 || "").trim();
 
-  if (!numero) throw new Error("Número da despesa não informado.");
-
-  if (evento !== "MTB2026" && evento !== "TRAIL2026") {
+  if (!Number.isSafeInteger(numero) || numero < 1) {
+    throw new Error("Número da despesa inválido.");
+  }
+  if (!/^[A-Z0-9_-]{1,100}$/.test(evento)) {
     throw new Error("Evento inválido.");
   }
-
   if (!base64) throw new Error("Arquivo não informado.");
-
   if (base64.length > 7 * 1024 * 1024) {
     throw new Error("Arquivo muito grande. O limite é de 5 MB.");
   }
@@ -391,8 +390,10 @@ function uploadAnexoDespesa_(body, sessaoValidadaPeloWorker) {
         extensao;
 
     const bytes = Utilities.base64Decode(base64);
+    validarExtensaoMimeArquivo_(nomeOriginal, mimeType);
+    validarAssinaturaArquivo_(bytes, mimeType);
     const blob = Utilities.newBlob(bytes, mimeType, nomeFinal);
-    const file = folder.createFile(blob);
+    const file = garantirArquivoPrivadoDrive_(folder.createFile(blob));
 
     return {
       numero,
