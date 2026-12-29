@@ -1687,16 +1687,28 @@ async function garantirLimitesInscricoesSchema(env) {
           AND UPPER(COALESCE(NEW.registration_status,'')) NOT IN ('CANCELADO','CANCELADA')
         BEGIN
           SELECT CASE WHEN (SELECT max_registrations FROM events WHERE id=NEW.event_id) IS NOT NULL
-            AND (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id
-              AND UPPER(COALESCE(payment_status,''))='PAGO'
-              AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) >=
-                (SELECT max_registrations FROM events WHERE id=NEW.event_id)
+            AND (
+              (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND pair_id IS NULL
+                AND UPPER(COALESCE(payment_status,''))='PAGO'
+                AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA'))
+              + (SELECT COUNT(DISTINCT pair_id) * 2 FROM registrations WHERE event_id=NEW.event_id AND pair_id IS NOT NULL
+                AND (NEW.pair_id IS NULL OR pair_id <> NEW.pair_id)
+                AND UPPER(COALESCE(payment_status,''))='PAGO'
+                AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA'))
+              + CASE WHEN NEW.pair_id IS NULL THEN 1 ELSE 2 END
+            ) > (SELECT max_registrations FROM events WHERE id=NEW.event_id)
             THEN RAISE(ABORT, 'LIMITE_EVENTO_ATINGIDO') END;
           SELECT CASE WHEN (SELECT max_registrations FROM categories WHERE id=NEW.category_id AND event_id=NEW.event_id) IS NOT NULL
-            AND (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND category_id=NEW.category_id
-              AND UPPER(COALESCE(payment_status,''))='PAGO'
-              AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) >=
-                (SELECT max_registrations FROM categories WHERE id=NEW.category_id AND event_id=NEW.event_id)
+            AND (
+              (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND category_id=NEW.category_id AND pair_id IS NULL
+                AND UPPER(COALESCE(payment_status,''))='PAGO'
+                AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA'))
+              + (SELECT COUNT(DISTINCT pair_id) * 2 FROM registrations WHERE event_id=NEW.event_id AND category_id=NEW.category_id AND pair_id IS NOT NULL
+                AND (NEW.pair_id IS NULL OR pair_id <> NEW.pair_id)
+                AND UPPER(COALESCE(payment_status,''))='PAGO'
+                AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA'))
+              + CASE WHEN NEW.pair_id IS NULL THEN 1 ELSE 2 END
+            ) > (SELECT max_registrations FROM categories WHERE id=NEW.category_id AND event_id=NEW.event_id)
             THEN RAISE(ABORT, 'LIMITE_CATEGORIA_ATINGIDO') END;
         END
       `).run();
@@ -1713,16 +1725,28 @@ async function garantirLimitesInscricoesSchema(env) {
           )
         BEGIN
           SELECT CASE WHEN (SELECT max_registrations FROM events WHERE id=NEW.event_id) IS NOT NULL
-            AND (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND id<>OLD.id
-              AND UPPER(COALESCE(payment_status,''))='PAGO'
-              AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) >=
-                (SELECT max_registrations FROM events WHERE id=NEW.event_id)
+            AND (
+              (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND id<>OLD.id AND pair_id IS NULL
+                AND UPPER(COALESCE(payment_status,''))='PAGO'
+                AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA'))
+              + (SELECT COUNT(DISTINCT pair_id) * 2 FROM registrations WHERE event_id=NEW.event_id AND pair_id IS NOT NULL
+                AND (NEW.pair_id IS NULL OR pair_id <> NEW.pair_id)
+                AND UPPER(COALESCE(payment_status,''))='PAGO'
+                AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA'))
+              + CASE WHEN NEW.pair_id IS NULL THEN 1 ELSE 2 END
+            ) > (SELECT max_registrations FROM events WHERE id=NEW.event_id)
             THEN RAISE(ABORT, 'LIMITE_EVENTO_ATINGIDO') END;
           SELECT CASE WHEN (SELECT max_registrations FROM categories WHERE id=NEW.category_id AND event_id=NEW.event_id) IS NOT NULL
-            AND (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND category_id=NEW.category_id AND id<>OLD.id
-              AND UPPER(COALESCE(payment_status,''))='PAGO'
-              AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) >=
-                (SELECT max_registrations FROM categories WHERE id=NEW.category_id AND event_id=NEW.event_id)
+            AND (
+              (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND category_id=NEW.category_id AND id<>OLD.id AND pair_id IS NULL
+                AND UPPER(COALESCE(payment_status,''))='PAGO'
+                AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA'))
+              + (SELECT COUNT(DISTINCT pair_id) * 2 FROM registrations WHERE event_id=NEW.event_id AND category_id=NEW.category_id AND pair_id IS NOT NULL
+                AND (NEW.pair_id IS NULL OR pair_id <> NEW.pair_id)
+                AND UPPER(COALESCE(payment_status,''))='PAGO'
+                AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA'))
+              + CASE WHEN NEW.pair_id IS NULL THEN 1 ELSE 2 END
+            ) > (SELECT max_registrations FROM categories WHERE id=NEW.category_id AND event_id=NEW.event_id)
             THEN RAISE(ABORT, 'LIMITE_CATEGORIA_ATINGIDO') END;
         END
       `).run();
@@ -5759,7 +5783,7 @@ export default {
                 ? Number(tabelaPreco?.local_amount_cents ?? tabelaPreco?.general_amount_cents ?? 0)
                 : Number(tabelaPreco?.general_amount_cents ?? 0));
 
-          const ocupacaoCategoria = await env.DB.prepare("SELECT COUNT(*) AS total FROM registrations WHERE event_id=? AND category_id=? AND UPPER(COALESCE(payment_status,''))='PAGO' AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')").bind(evento,c.id).first();
+          const ocupacaoCategoria = await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM registrations WHERE event_id=? AND category_id=? AND pair_id IS NULL AND UPPER(COALESCE(payment_status,''))='PAGO' AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) + (SELECT COUNT(DISTINCT pair_id) * 2 FROM registrations WHERE event_id=? AND category_id=? AND pair_id IS NOT NULL AND UPPER(COALESCE(payment_status,''))='PAGO' AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) AS total`).bind(evento,c.id,evento,c.id).first();
           categorias.push({
             id: c.id,
             registrationLimit: c.max_registrations == null ? null : Number(c.max_registrations),
@@ -5787,7 +5811,7 @@ export default {
               c.route_name ? "Percurso: " + c.route_name + (c.route_distance_km ? " • " + Number(c.route_distance_km) + " km" : "") : ""].filter(Boolean).join(" • ")
           });
         }
-        const ocupacaoGeral = await env.DB.prepare("SELECT COUNT(*) AS total FROM registrations WHERE event_id=? AND UPPER(COALESCE(payment_status,''))='PAGO' AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')").bind(evento).first();
+        const ocupacaoGeral = await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM registrations WHERE event_id=? AND pair_id IS NULL AND UPPER(COALESCE(payment_status,''))='PAGO' AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) + (SELECT COUNT(DISTINCT pair_id) * 2 FROM registrations WHERE event_id=? AND pair_id IS NOT NULL AND UPPER(COALESCE(payment_status,''))='PAGO' AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) AS total`).bind(evento,evento).first();
         const inscritosGeral = Number(ocupacaoGeral?.total || 0);
         const limiteGeralAtual = eventoAtivo.max_registrations == null ? null : Number(eventoAtivo.max_registrations);
         return resposta({ sucesso: true, dados: { evento, eventDate: eventoAtivo.event_date || null, registrationLimit: limiteGeralAtual, registeredCount: inscritosGeral, availableSlots: limiteGeralAtual == null ? null : Math.max(0, limiteGeralAtual - inscritosGeral), full: limiteGeralAtual != null && inscritosGeral >= limiteGeralAtual, categorias } });
