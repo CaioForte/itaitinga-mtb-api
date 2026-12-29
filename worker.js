@@ -1704,10 +1704,10 @@ async function garantirLimitesInscricoesSchema(env) {
         CREATE TRIGGER trg_registration_capacity_update
         BEFORE UPDATE OF event_id, category_id, registration_status, payment_status ON registrations
         WHEN UPPER(COALESCE(NEW.payment_status,'')) = 'PAGO'
+          AND UPPER(COALESCE(OLD.payment_status,'')) = 'PAGO'
           AND UPPER(COALESCE(NEW.registration_status,'')) NOT IN ('CANCELADO','CANCELADA')
           AND (
-            UPPER(COALESCE(OLD.payment_status,'')) <> 'PAGO'
-            OR NEW.event_id <> OLD.event_id
+            NEW.event_id <> OLD.event_id
             OR NEW.category_id <> OLD.category_id
             OR UPPER(COALESCE(OLD.registration_status,'')) IN ('CANCELADO','CANCELADA')
           )
