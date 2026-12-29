@@ -555,12 +555,15 @@ Na listagem `POST /admin/events` com `action: "listar"`, cada evento retorna `ma
 
 A resposta de `GET /public/categories?evento=...` informa a ocupação geral do evento (`registrationLimit`, `registeredCount`, `availableSlots`, `full`) e, em cada categoria, os mesmos campos de disponibilidade.
 
-O Worker prepara o schema automaticamente e de forma idempotente: adiciona as colunas de limite, cria os índices de ocupação e instala os triggers de proteção no D1 antes de listar/alterar eventos, consultar categorias públicas ou inserir inscrições. Não é necessário executar uma migration manual para ativar esse recurso.\n\n**Regras de ocupação:**
-- Cada atleta cadastrado ocupa uma vaga. Uma inscrição em dupla consome duas vagas no total e duas na categoria.
-- Inscrições pendentes de pagamento também reservam vaga, evitando que o sistema aceite mais atletas do que a capacidade definida.
-- Inscrições com status `CANCELADO` ou `CANCELADA` deixam de ocupar vaga.
-- O bloqueio é aplicado diretamente no D1 por triggers, portanto não depende apenas da validação visual do portal.
-- Quando a capacidade é atingida, `POST /public/registrations` retorna HTTP `409` com uma mensagem de limite geral ou de categoria atingido.
+O Worker prepara o schema automaticamente e de forma idempotente: adiciona as colunas de limite, cria os índices de ocupação e instala os triggers de proteção no D1 antes de listar/alterar eventos, consultar categorias públicas ou inserir inscrições. Não é necessário executar uma migration manual para ativar esse recurso.
+
+**Regras de ocupação:**
+- Somente registros com `payment_status = 'PAGO'` e inscrição não cancelada entram na contagem de vagas.
+- Cada atleta pago ocupa uma vaga. Uma dupla com os dois atletas pagos consome duas vagas no total e duas na categoria.
+- Inscrições pendentes de pagamento não reservam vagas; canceladas também não ocupam vagas.
+- A consulta pública de categorias apresenta a ocupação e a disponibilidade com base exclusivamente nos pagamentos confirmados.
+- O D1 protege a inclusão de registros já pagos e a movimentação de inscrições pagas entre eventos/categorias. A confirmação de um pagamento já recebido pela operadora não é bloqueada por limite, para evitar que o sistema deixe de registrar um valor efetivamente pago.
+- Como pendentes não reservam vagas, pagamentos simultâneos podem ultrapassar o limite antes que todos sejam confirmados. O limite funciona como controle de disponibilidade, mas não como reserva temporária de checkout.
 - O campo de limite por categoria fica disponível ao editar o evento depois que as categorias forem cadastradas.
 
 ## 9. Exemplos rápidos com cURL
