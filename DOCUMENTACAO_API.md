@@ -560,7 +560,7 @@ O Worker prepara o schema automaticamente e de forma idempotente: adiciona as co
 **Regras de ocupação:**
 - Somente registros com `payment_status = 'PAGO'` e inscrição não cancelada entram na contagem de vagas.
 - Inscrições de cortesia também ocupam vaga: embora não gerem cobrança financeira, são registradas com `payment_status = 'PAGO'` e entram na mesma contagem. Isso não significa que gerem valor arrecadado.
-- Cada atleta pago ocupa uma vaga. Uma dupla com os dois atletas pagos consome duas vagas no total e duas na categoria.
+- Inscrição individual com pagamento confirmado ocupa uma vaga. Na dupla, basta um dos dois atletas estar com `payment_status = 'PAGO'` para reservar as duas vagas da dupla, tanto no limite geral quanto no limite da categoria; quando ambos pagam, a ocupação continua sendo de duas vagas, sem duplicidade. Se nenhum integrante estiver pago, a dupla não ocupa vagas. Quando os dois registros da dupla são cancelados, as duas vagas são liberadas.
 - Inscrições pendentes de pagamento não reservam vagas; canceladas também não ocupam vagas.
 - A consulta pública de categorias apresenta a ocupação e a disponibilidade com base exclusivamente nos pagamentos confirmados.
 - O D1 protege a inclusão de registros já pagos e a movimentação de inscrições pagas entre eventos/categorias. A confirmação de um pagamento já recebido pela operadora não é bloqueada por limite, para evitar que o sistema deixe de registrar um valor efetivamente pago.
