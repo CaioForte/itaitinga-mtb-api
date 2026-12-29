@@ -659,7 +659,7 @@ Payload:
 Regras:
 - A foto deve ser JPG, PNG ou WEBP, com até 5 MB.
 - O Worker valida a sessão, o acesso ao evento, a elegibilidade do atleta e a assinatura real do arquivo.
-- O arquivo é armazenado de forma privada no Google Drive, na pasta do evento Retirada de kits.
+- O arquivo é armazenado de forma privada no Google Drive, seguindo a estrutura `EVENTO/Check-in/CheckinNNN`. O número individual da inscrição identifica a pasta; em duplas, os sufixos `-1` e `-2` mantêm uma pasta independente para cada atleta (por exemplo, `Checkin001-1` e `Checkin001-2`).
 - O D1 registra o vínculo com o arquivo, o usuário administrativo responsável e a data/hora da entrega.
 - Uma retirada já registrada não pode ser duplicada. O banco possui chave única por inscrição.
 - A operação deve ser feita separadamente para cada atleta de uma dupla.
