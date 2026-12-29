@@ -617,3 +617,69 @@ Ao criar, remover ou alterar uma rota:
 
 ---
 Documento mantido no repositório `CaioForte/itaitinga-mtb-api`.
+
+
+## 12. Retirada de kits
+
+O módulo administrativo de retirada de kits utiliza os endpoints abaixo. A listagem retorna somente atletas com pagamento confirmado (payment_status = PAGO) ou cortesia (is_courtesy = 1), excluindo inscrições canceladas. Em duplas, cada atleta é listado e controlado individualmente.
+
+### Listar atletas elegíveis e situação da retirada
+
+POST /admin/kit-pickups
+
+Payload:
+
+```json
+{
+  "token": "TOKEN_ADMIN",
+  "evento": "CODIGO_DO_EVENTO",
+  "action": "listar"
+}
+```
+
+A resposta contém atletas e o resumo total, retirados e pendentes. Cada atleta inclui identificador da inscrição, número, placa, nome, CPF, categoria, pagamento, indicação de cortesia e dados da retirada, quando existente.
+
+### Registrar retirada com foto obrigatória
+
+POST /admin/kit-pickups
+
+Payload:
+
+```json
+{
+  "token": "TOKEN_ADMIN",
+  "evento": "CODIGO_DO_EVENTO",
+  "action": "registrar",
+  "registration_id": "ID_DA_INSCRICAO",
+  "mime_type": "image/jpeg",
+  "file_base64": "BASE64_DA_FOTO"
+}
+```
+
+Regras:
+- A foto deve ser JPG, PNG ou WEBP, com até 5 MB.
+- O Worker valida a sessão, o acesso ao evento, a elegibilidade do atleta e a assinatura real do arquivo.
+- O arquivo é armazenado de forma privada no Google Drive, na pasta do evento Retirada de kits.
+- O D1 registra o vínculo com o arquivo, o usuário administrativo responsável e a data/hora da entrega.
+- Uma retirada já registrada não pode ser duplicada. O banco possui chave única por inscrição.
+- A operação deve ser feita separadamente para cada atleta de uma dupla.
+
+### Consultar a foto e o comprovante da retirada
+
+POST /admin/kit-pickup-photo
+
+Payload:
+
+```json
+{
+  "token": "TOKEN_ADMIN",
+  "evento": "CODIGO_DO_EVENTO",
+  "registration_id": "ID_DA_INSCRICAO"
+}
+```
+
+A foto é retornada em Base64 após validação de sessão, acesso ao evento e vínculo do arquivo com a inscrição.
+
+### Integração Google Apps Script
+
+O Worker chama internamente as ações uploadKitPickupPhotoWorker e getKitPickupPhotoWorker, autenticadas pelo segredo de integração já utilizado pelo sistema de anexos. O Apps Script precisa estar atualizado com essas ações para que o upload e a consulta das fotos funcionem.
