@@ -5850,12 +5850,7 @@ async function consultarInscricaoPublica(request, env) {
     const atleta=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
     if(!atleta)return resposta({sucesso:false,mensagem:"Não localizamos uma inscrição com este CPF."},404);
     const categoria=await env.DB.prepare("SELECT c.required_documents,c.is_local,r.name AS route_name FROM categories c LEFT JOIN routes r ON r.id=c.route_id AND r.event_id=c.event_id WHERE c.event_id=? AND lower(c.name)=lower(?) LIMIT 1").bind(evento,atleta.category_name).first();
-    let parceiroPagoSemCodigo=false;
-    if(!codigoAcesso && atleta.pair_id && String(atleta.registration_number||"").endsWith("-2")){
-      const parceiro=await env.DB.prepare("SELECT payment_status FROM registrations WHERE event_id=? AND pair_id=? AND id<>? LIMIT 1").bind(evento,atleta.pair_id,atleta.id).first();
-      parceiroPagoSemCodigo=String(parceiro?.payment_status||"").trim().toUpperCase()==="PAGO";
-    }
-    if(!codigoAcesso && !parceiroPagoSemCodigo){
+    if(!codigoAcesso){
       let membroPagamento=atleta;
       let pagamentoResumo=String(atleta.payment_status||"");
       if(atleta.pair_id){
@@ -5914,12 +5909,24 @@ async function consultarInscricaoPublica(request, env) {
           console.error("FALHA AO RECUPERAR CHECKOUT NA CONSULTA POR CPF:",checkoutError?.message||String(checkoutError));
         }
       }
+      await garantirTabelaRevisaoDocumentos(env);
+      const revisoesPublicas=await env.DB.prepare(`
+        SELECT v.id,v.document_type,v.status,v.reason,v.deadline_date
+        FROM registration_document_reviews v
+        WHERE v.registration_id=? AND v.id=(
+          SELECT v2.id FROM registration_document_reviews v2
+          WHERE v2.registration_id=v.registration_id AND v2.document_type=v.document_type
+          ORDER BY v2.created_at DESC,v2.rowid DESC LIMIT 1
+        )
+        ORDER BY v.document_type
+      `).bind(atleta.id).all();
+      const documentosRevisao=(revisoesPublicas.results||[]).map(x=>({reviewId:x.id,tipo:x.document_type,status:x.status,motivo:x.reason||"",prazo:x.deadline_date||""}));
       return resposta({sucesso:true,dados:{
         autenticacaoNecessaria:true,dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",percurso:categoria?.route_name||"",
         pagamento:pagamentoResumo,statusInscricao:atleta.pair_id?"PENDENTE":(atleta.registration_status||""),
         numeroInscricao:atleta.registration_number||"",numeroPlaca:atleta.plate_number==null?"":String(atleta.plate_number),
-        checkoutUrl:checkoutBasico,periodoInscricaoAberto:periodo.aberto,
-        mensagem:"Consulta básica realizada. Para concluir cadastro ou acessar opções de pagamento, informe o código individual de acesso."
+        checkoutUrl:checkoutBasico,periodoInscricaoAberto:periodo.aberto,documentosRevisao,
+        mensagem:"Consulta realizada pelo CPF."
       }});
     }
     if(codigoAcesso && !(await validarCodigoAcessoRegistro(atleta,codigoAcesso)))return resposta({sucesso:false,mensagem:"Código de acesso inválido. Confira o código individual recebido ao concluir a inscrição."},403);
@@ -6135,14 +6142,13 @@ async function reenviarDocumentoRecusadoPublico(request, env) {
   const body=await request.json().catch(()=>({}));
   const evento=String(body.evento||'').trim().toUpperCase();
   const cpf=String(body.cpf||'').replace(/\D/g,'');
-  const codigo=String(body.codigoAcesso||'').trim();
   const reviewId=String(body.reviewId||'').trim();
   const fileName=String(body.nome||'').trim();
   const mimeType=String(body.mimeType||'').toLowerCase();
   const base64=String(body.arquivoBase64||'').trim();
   if(!evento||!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf)||!codigo||!reviewId)return resposta({sucesso:false,mensagem:'Dados de identificação incompletos.'},400);
-  const registro=await env.DB.prepare("SELECT id,registration_number,name,cpf,cpf_normalized,email,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
-  if(!registro||!(await validarCodigoAcessoRegistro(registro,codigo)))return resposta({sucesso:false,mensagem:'Código de acesso inválido.'},403);
+  const registro=await env.DB.prepare("SELECT id,registration_number,name,cpf,cpf_normalized,email FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
+  if(!registro)return resposta({sucesso:false,mensagem:'Não localizamos uma inscrição com este CPF.'},404);
   await garantirTabelaRevisaoDocumentos(env);
   const review=await env.DB.prepare("SELECT * FROM registration_document_reviews WHERE id=? AND event_id=? AND registration_id=? LIMIT 1").bind(reviewId,evento,registro.id).first();
   if(!review||review.status!=='RECUSADO')return resposta({sucesso:false,mensagem:'Este documento não está aguardando reenvio.'},409);
