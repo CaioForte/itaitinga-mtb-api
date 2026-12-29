@@ -21,7 +21,7 @@ const READ_ONLY_SQL = Object.freeze({
   expenses: `
     SELECT e.event_id AS eventId,
            'DESPESAS' AS module,
-           'Despesa-' || printf('%03d', e.expense_number) AS recordId,
+           'DESPESA-' || printf('%03d', e.expense_number) AS recordId,
            a.drive_file_id AS fileId,
            a.file_name AS fileName
     FROM expense_payment_attachments a
