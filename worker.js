@@ -6084,11 +6084,7 @@ async function gerenciarRevisaoDocumentos(request, env) {
       FROM registration_document_reviews v
       INNER JOIN registration_documents d ON d.id=v.document_id
       INNER JOIN registrations r ON r.id=v.registration_id
-      WHERE v.event_id=? AND v.id=(
-        SELECT v2.id FROM registration_document_reviews v2
-        WHERE v2.registration_id=v.registration_id AND v2.document_type=v.document_type
-        ORDER BY v2.created_at DESC,v2.rowid DESC LIMIT 1
-      )
+      WHERE v.event_id=?
       ORDER BY CASE v.status WHEN 'PENDENTE' THEN 0 WHEN 'RECUSADO' THEN 1 ELSE 2 END,v.created_at ASC
     `).bind(evento).all();
     return resposta({sucesso:true,dados:{documentos:(rows.results||[]).map(x=>({
