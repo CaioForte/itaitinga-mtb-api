@@ -465,6 +465,18 @@ async function fazerLogin(request, env) {
 
 
 
+async function validarAdministradorPrincipalRequisicao(request, env) {
+  const body = await request.clone().json().catch(() => ({})) || {};
+  const admin = await validarSessao(body.token, env);
+  if (!admin) {
+    return resposta({ sucesso: false, mensagem: "Sessão inválida ou expirada." }, 401);
+  }
+  if (Number(admin.is_superadmin || 0) !== 1) {
+    return resposta({ sucesso: false, mensagem: "Acesso permitido somente ao administrador principal." }, 403);
+  }
+  return null;
+}
+
 async function acessoEventoPermitido(admin, evento, env) {
   if (!admin || !evento) return false;
   const eventoId = String(evento).trim().toUpperCase();
@@ -6126,6 +6138,8 @@ export default {
       }
 
       if (url.pathname === "/admin/checklists" && request.method === "POST") {
+        const acessoPrincipal = await validarAdministradorPrincipalRequisicao(request, env);
+        if (acessoPrincipal) return acessoPrincipal;
         const acessoNegado = await validarAcessoEventoRequisicao(request, env);
         if (acessoNegado) return acessoNegado;
         return await gerenciarChecklists(request, env);
@@ -6145,6 +6159,8 @@ export default {
 
 
       if (url.pathname === "/admin/attachments/reconcile" && request.method === "POST") {
+        const acessoPrincipal = await validarAdministradorPrincipalRequisicao(request, env);
+        if (acessoPrincipal) return acessoPrincipal;
         const acessoNegado = await validarAcessoEventoRequisicao(request, env);
         if (acessoNegado) return acessoNegado;
         const body = await request.json().catch(() => ({}));
