@@ -553,15 +553,15 @@ Exemplo de criação/edição pelo endpoint administrativo:
 
 Na listagem `POST /admin/events` com `action: "listar"`, cada evento retorna `max_registrations` e `category_limits`, contendo o ID, nome e limite de cada categoria ativa.
 
-A resposta de `GET /public/categories?evento=...` informa a ocupação geral do evento (`registrationLimit`, `registeredCount`, `availableSlots`, `full`) e, em cada categoria, os mesmos campos de disponibilidade.
+A resposta de `GET /public/categories?evento=...` informa a ocupação geral do evento (`registrationLimit`, `registeredCount`, `availableSlots`, `full`) e, em cada categoria, os mesmos campos de disponibilidade. `registeredCount` representa vagas ocupadas (atletas), não quantidade de inscrições/duplas; uma dupla parcialmente paga conta como duas vagas.
 
 O Worker prepara o schema automaticamente e de forma idempotente: adiciona as colunas de limite, cria os índices de ocupação e instala os triggers de proteção no D1 antes de listar/alterar eventos, consultar categorias públicas ou inserir inscrições. Não é necessário executar uma migration manual para ativar esse recurso.
 
 **Regras de ocupação:**
-- Somente registros com `payment_status = 'PAGO'` e inscrição não cancelada entram na contagem de vagas.
+- A contagem considera inscrições individuais pagas e duplas com pelo menos um integrante pago; registros cancelados não geram ocupação. Para uma dupla, os dois registros são tratados como uma única unidade de capacidade, equivalente a duas vagas.
 - Inscrições de cortesia também ocupam vaga: embora não gerem cobrança financeira, são registradas com `payment_status = 'PAGO'` e entram na mesma contagem. Isso não significa que gerem valor arrecadado.
 - Inscrição individual com pagamento confirmado ocupa uma vaga. Na dupla, basta um dos dois atletas estar com `payment_status = 'PAGO'` para reservar as duas vagas da dupla, tanto no limite geral quanto no limite da categoria; quando ambos pagam, a ocupação continua sendo de duas vagas, sem duplicidade. Se nenhum integrante estiver pago, a dupla não ocupa vagas. Quando os dois registros da dupla são cancelados, as duas vagas são liberadas.
-- Inscrições pendentes de pagamento não reservam vagas; canceladas também não ocupam vagas.
+- Uma inscrição individual pendente não reserva vaga. Na dupla, se nenhum atleta pagou, a dupla não reserva vagas; se ao menos um pagou, as duas vagas ficam reservadas, mesmo que o pagamento do parceiro continue pendente. A dupla só libera as duas vagas quando os dois registros estiverem cancelados.
 - A consulta pública de categorias apresenta a ocupação e a disponibilidade com base exclusivamente nos pagamentos confirmados.
 - O D1 protege a inclusão de registros já pagos e a movimentação de inscrições pagas entre eventos/categorias. A confirmação de um pagamento já recebido pela operadora não é bloqueada por limite, para evitar que o sistema deixe de registrar um valor efetivamente pago.
 - Como pendentes não reservam vagas, pagamentos simultâneos podem ultrapassar o limite antes que todos sejam confirmados. O limite funciona como controle de disponibilidade, mas não como reserva temporária de checkout.
