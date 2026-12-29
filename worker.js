@@ -692,6 +692,15 @@ async function gerenciarRetiradaKits(request, env) {
   if (action === "registrar") {
     const registrationId = String(body.registration_id || "").trim();
     const pickedUpByName = String(body.picked_up_by_name || "").trim().slice(0,120);
+    const pickedUpAtRaw = String(body.picked_up_at || "").trim();
+    const pickedUpAtDate = pickedUpAtRaw ? new Date(pickedUpAtRaw) : null;
+    if (pickedUpAtRaw && !Number.isFinite(pickedUpAtDate.getTime())) {
+      return resposta({sucesso:false,mensagem:"Data e horário da retirada inválidos."},400);
+    }
+    if (pickedUpAtDate && pickedUpAtDate.getTime() > Date.now() + 5 * 60 * 1000) {
+      return resposta({sucesso:false,mensagem:"A data da retirada não pode estar no futuro."},400);
+    }
+    const pickedUpAt = pickedUpAtDate ? pickedUpAtDate.toISOString() : null;
     const mime = String(body.mime_type || "").toLowerCase();
     const fileBase64 = String(body.file_base64 || "");
     if (!registrationId) return resposta({sucesso:false,mensagem:"Atleta inválido."},400);
@@ -738,21 +747,21 @@ async function gerenciarRetiradaKits(request, env) {
       env.DB.prepare(`
         INSERT OR IGNORE INTO kit_pickups
         (registration_id,event_id,drive_file_id,photo_name,mime_type,photo_size,delivered_by_id,delivered_by_name,delivered_by_email,picked_up_by_name,delivered_at,created_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
-      `).bind(registrationId,evento,result.dados.fileId,fileName,mime,bytes.length,actorId,actorName,String(admin.email||""),pickedUpByName),
+        VALUES (?,?,?,?,?,?,?,?,?,?,COALESCE(?,CURRENT_TIMESTAMP),CURRENT_TIMESTAMP)
+      `).bind(registrationId,evento,result.dados.fileId,fileName,mime,bytes.length,actorId,actorName,String(admin.email||""),pickedUpByName,pickedUpAt),
       env.DB.prepare(`
         INSERT INTO kit_pickup_audit
-        (event_id,registration_id,action,performed_by_id,performed_by_name,performed_by_email,picked_up_by_name,photo_name)
-        SELECT ?,?, 'KIT_RETIRADO', ?,?,?,?,?
+        (event_id,registration_id,action,performed_by_id,performed_by_name,performed_by_email,picked_up_by_name,photo_name,created_at)
+        SELECT ?,?, 'KIT_RETIRADO', ?,?,?,?,?,COALESCE(?,CURRENT_TIMESTAMP)
         WHERE changes() > 0
-      `.bind(evento,registrationId,actorId,actorName,String(admin.email||""),pickedUpByName,fileName)
+      `.bind(evento,registrationId,actorId,actorName,String(admin.email||""),pickedUpByName,fileName,pickedUpAt)
     ]);
     if (!saved?.[0]?.meta?.changes) return resposta({sucesso:false,mensagem:"A retirada já foi registrada por outro usuário."},409);
     if (!saved?.[1]?.meta?.changes) {
       console.error("RETIRADA REGISTRADA SEM AUDITORIA:", { evento, registrationId, actorId });
       return resposta({sucesso:false,mensagem:"A retirada foi registrada, mas não foi possível concluir a auditoria. Avise o administrador principal."},500);
     }
-    return resposta({sucesso:true,mensagem:"Retirada registrada com foto e auditoria.",dados:{registration_id:registrationId,entreguePor:actorName}});
+    return resposta({sucesso:true,mensagem:"Retirada registrada com foto e auditoria.",dados:{registration_id:registrationId,entreguePor:actorName,entregueEm:pickedUpAt || null}});
   }
   return resposta({sucesso:false,mensagem:"Ação de retirada de kits inválida."},400);
 }
