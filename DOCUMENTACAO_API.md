@@ -366,6 +366,8 @@ As rotas abaixo são destinadas ao painel administrativo. Salvo quando indicado,
 | `POST /admin/registration-discount` | Conceder desconto em inscrição. |
 | `POST /admin/catalog` | Gerenciar percursos, categorias, lotes e tabelas de preço. |
 | `POST /admin/checklists` | Criar, editar, listar e arquivar checklists do evento. |
+| `POST /admin/kit-pickups` | Listar atletas elegíveis e registrar retirada individual de kit com foto. |
+| `POST /admin/kit-pickup-photo` | Consultar a foto vinculada à retirada de um atleta. |
 | `POST /checklist/api` | Executar checklist: carregar itens, alterar status, registrar observação e consultar histórico. |
 | `POST /checklist/file` | Obter anexo de checklist; recebe `token` e `attachment_id`. |
 | `POST /admin/attachments/reconcile` | Reconciliar anexos entre os registros e o armazenamento integrado. |
