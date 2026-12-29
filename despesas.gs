@@ -44,9 +44,9 @@ function criarDespesa_(token, dados) {
     throw new Error("A aba Despesas não existe.");
   }
 
-  const evento = String(dados?.evento || "MTB2026").trim().toUpperCase();
+  const evento = String(dados?.evento || "").trim().toUpperCase();
 
-  if (evento !== "MTB2026" && evento !== "TRAIL2026") {
+  if (!/^[A-Z0-9_-]{1,100}$/.test(evento)) {
     throw new Error("Evento inválido.");
   }
 
@@ -123,9 +123,9 @@ function listarDespesas_(token, evento) {
     throw new Error("A aba Despesas não existe.");
   }
 
-  const eventoAtual = String(evento || "MTB2026").trim().toUpperCase();
+  const eventoAtual = String(evento || "").trim().toUpperCase();
 
-  if (eventoAtual !== "MTB2026" && eventoAtual !== "TRAIL2026") {
+  if (!/^[A-Z0-9_-]{1,100}$/.test(eventoAtual)) {
     throw new Error("Evento inválido.");
   }
 
@@ -184,7 +184,7 @@ function editarDespesa_(token, dados) {
     throw new Error("Número da despesa inválido.");
   }
 
-  if (evento !== "MTB2026" && evento !== "TRAIL2026") {
+  if (!/^[A-Z0-9_-]{1,100}$/.test(evento)) {
     throw new Error("Evento inválido.");
   }
 
@@ -267,7 +267,7 @@ function excluirDespesa_(token, dados) {
     throw new Error("Número da despesa inválido.");
   }
 
-  if (evento !== "MTB2026" && evento !== "TRAIL2026") {
+  if (!/^[A-Z0-9_-]{1,100}$/.test(evento)) {
     throw new Error("Evento inválido.");
   }
 
@@ -482,7 +482,7 @@ function listarAnexosDespesa_(token, numero, evento) {
 
   if (!numero) throw new Error("Número da despesa não informado.");
 
-  if (evento !== "MTB2026" && evento !== "TRAIL2026") {
+  if (!/^[A-Z0-9_-]{1,100}$/.test(evento)) {
     throw new Error("Evento inválido.");
   }
 
@@ -556,7 +556,7 @@ function visualizarAnexoDespesa_(token, numero, evento, fileId) {
 
   if (!numero) throw new Error("Número da despesa não informado.");
 
-  if (evento !== "MTB2026" && evento !== "TRAIL2026") {
+  if (!/^[A-Z0-9_-]{1,100}$/.test(evento)) {
     throw new Error("Evento inválido.");
   }
 
