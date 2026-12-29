@@ -3204,6 +3204,18 @@ case "getChecklistAttachmentWorker": {
   return resposta_(true, obterAnexoChecklistWorker_(body));
 }
 
+case "uploadKitPickupPhotoWorker": {
+  const esperado = PropertiesService.getScriptProperties().getProperty("CLOUDFLARE_UPLOAD_SECRET");
+  if (!esperado || String(body.internalSecret || "") !== esperado) throw new Error("Solicitação interna não autorizada.");
+  return resposta_(true, uploadFotoRetiradaKitWorker_(body));
+}
+
+case "getKitPickupPhotoWorker": {
+  const esperado = PropertiesService.getScriptProperties().getProperty("CLOUDFLARE_UPLOAD_SECRET");
+  if (!esperado || String(body.internalSecret || "") !== esperado) throw new Error("Solicitação interna não autorizada.");
+  return resposta_(true, obterFotoRetiradaKitWorker_(body));
+}
+
 case "uploadAnexoDespesaWorker": {
   const esperado = PropertiesService.getScriptProperties().getProperty("CLOUDFLARE_UPLOAD_SECRET");
   if (!esperado || String(body.internalSecret || "") !== esperado) throw new Error("Solicitação interna não autorizada.");
@@ -5164,7 +5176,7 @@ function validarInscricao_(token, id) {
    ===================================================== */
 function obterPastaEventoModuloRegistro_(evento, modulo, registro, criar) {
   const eventoSeguro = String(evento || "").trim().toUpperCase();
-  const modulosPermitidos = { INSCRICOES:"Inscrições", DESPESAS:"Despesas", PATROCINIOS:"Patrocínio", PERCURSO:"Percurso", CHECKLIST:"Checklist" };
+  const modulosPermitidos = { INSCRICOES:"Inscrições", DESPESAS:"Despesas", PATROCINIOS:"Patrocínio", PERCURSO:"Percurso", CHECKLIST:"Checklist", KITS:"Retirada de Kits" };
   const moduloSeguro = String(modulo || "").trim().toUpperCase();
   const registroSeguro = String(registro || "").trim();
   if (!/^[A-Z0-9_-]{1,100}$/.test(eventoSeguro)) throw new Error("Evento inválido para armazenamento do anexo.");
@@ -5187,6 +5199,41 @@ function obterPastaEventoModuloRegistro_(evento, modulo, registro, criar) {
   const pastaModulo = pasta(pastaEvento, modulosPermitidos[moduloSeguro], criar);
   if (!pastaModulo) return null;
   return pasta(pastaModulo, registroSeguro, criar);
+}
+
+function uploadFotoRetiradaKitWorker_(body) {
+  const evento = String(body.eventId || "").trim().toUpperCase();
+  const numero = String(body.registrationNumber || "").trim();
+  const mime = String(body.mimeType || "").toLowerCase();
+  const nome = String(body.fileName || "").replace(/[^A-Za-z0-9._-]/g, "_").slice(0,150);
+  const base64 = String(body.fileBase64 || "");
+  if (!/^[A-Z0-9_-]{1,100}$/.test(evento)) throw new Error("Evento inválido.");
+  if (!/^\d+(?:-[12])?$/.test(numero)) throw new Error("Número de inscrição inválido.");
+  if (!["image/jpeg","image/png","image/webp"].includes(mime)) throw new Error("Formato de foto não permitido.");
+  if (!base64 || base64.length > 7000000) throw new Error("Foto vazia ou acima do limite.");
+  const bytes = Utilities.base64Decode(base64);
+  if (!bytes.length || bytes.length > 5 * 1024 * 1024) throw new Error("A foto deve ter até 5 MB.");
+  const b = bytes.slice(0,12).map(v => (v+256)%256);
+  const valid = mime === "image/jpeg" ? b[0]===255 && b[1]===216 && b[2]===255 :
+    mime === "image/png" ? b.slice(0,8).join(",")==="137,80,78,71,13,10,26,10" :
+    b[0]===82 && b[1]===73 && b[2]===70 && b[3]===70 && String.fromCharCode.apply(null,b.slice(8,12))==="WEBP";
+  if (!valid) throw new Error("O conteúdo não corresponde ao formato da foto.");
+  const pasta = obterPastaEventoModuloRegistro_(evento,"KITS","Inscrição-"+numero.split("-")[0].padStart(3,"0"),true);
+  const blob = Utilities.newBlob(bytes,mime,nome || "retirada-kit.jpg");
+  const arquivo = garantirArquivoPrivadoDrive_(pasta.createFile(blob));
+  return {fileId:arquivo.getId(),name:arquivo.getName(),mimeType:mime,size:bytes.length};
+}
+
+function obterFotoRetiradaKitWorker_(body) {
+  const evento = String(body.eventId || "").trim().toUpperCase();
+  const numero = String(body.registrationNumber || "").trim();
+  const fileId = String(body.fileId || "").trim();
+  if (!/^[A-Z0-9_-]{1,100}$/.test(evento) || !/^\d+(?:-[12])?$/.test(numero) || !fileId) throw new Error("Dados da foto inválidos.");
+  const pasta = obterPastaEventoModuloRegistro_(evento,"KITS","Inscrição-"+numero.split("-")[0].padStart(3,"0"),false);
+  const arquivo = obterArquivoDaPastaRegistro_(pasta,fileId);
+  if (!arquivo) throw new Error("Foto não encontrada na pasta da inscrição.");
+  const blob = arquivo.getBlob();
+  return {base64:Utilities.base64Encode(blob.getBytes()),mimeType:blob.getContentType(),nome:arquivo.getName()};
 }
 
 function obterArquivoDaPastaRegistro_(pasta, fileId) {
