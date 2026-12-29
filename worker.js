@@ -565,18 +565,24 @@ if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(inicio) || instanteDataHoraEvento(in
     const originalId = String(body.id || "").trim().toUpperCase();
     if (!originalId) return resposta({ sucesso: false, mensagem: "Evento inválido." }, 400);
     if (id !== originalId) return resposta({ sucesso: false, mensagem: "O código do evento não pode ser alterado depois da criação, pois identifica inscrições e dados vinculados." }, 400);
+    const limitesCategoriasValidados = [];
+    for (const [categoriaId, valor] of Object.entries(limitesCategorias)) {
+      const limite = valor === "" || valor == null ? null : Number(valor);
+      if (limite !== null && (!Number.isSafeInteger(limite) || limite < 1 || limite > 1000000)) return resposta({ sucesso: false, mensagem: "Os limites por categoria devem ser inteiros entre 1 e 1.000.000 ou ficar vazios para ilimitado." }, 400);
+      const categoria = await env.DB.prepare("SELECT id FROM categories WHERE id=? AND event_id=? AND active=1 LIMIT 1").bind(categoriaId, originalId).first();
+      if (!categoria) return resposta({ sucesso: false, mensagem: "Uma das categorias informadas não pertence a este evento ou não está disponível." }, 400);
+      limitesCategoriasValidados.push({ categoriaId, limite });
+    }
+    const eventoExiste = await env.DB.prepare("SELECT id FROM events WHERE id=? LIMIT 1").bind(originalId).first();
+    if (!eventoExiste) return resposta({ sucesso: false, mensagem: "Evento não encontrado." }, 404);
     const result = await env.DB.prepare(`UPDATE events
       SET name = ?, type = ?, start_date = ?, registration_end_date = ?, event_date = ?, maps_url = ?, whatsapp_group_url = ?, max_registrations = CASE WHEN ? = 1 THEN ? ELSE max_registrations END,
           plate_start_number = CASE WHEN last_plate_number = plate_start_number - 1 THEN ? ELSE plate_start_number END,
           last_plate_number = CASE WHEN last_plate_number = plate_start_number - 1 THEN ? - 1 ELSE last_plate_number END
       WHERE id = ?`)
       .bind(nome, tipo, inicio || null, encerramento || null, dataEvento || null, maps || null, whatsappGroupUrl || null, temLimiteGeral ? 1 : 0, limiteGeral, numeroInicialPlaca, numeroInicialPlaca, originalId).run();
-    if (!result.meta?.changes) return resposta({ sucesso: false, mensagem: "Evento não encontrado." }, 404);
-    for (const [categoriaId, valor] of Object.entries(limitesCategorias)) {
-      const limite = valor === "" || valor == null ? null : Number(valor);
-      if (limite !== null && (!Number.isSafeInteger(limite) || limite < 1 || limite > 1000000)) return resposta({ sucesso: false, mensagem: "Os limites por categoria devem ser inteiros entre 1 e 1.000.000 ou ficar vazios para ilimitado." }, 400);
-      const atualizada = await env.DB.prepare("UPDATE categories SET max_registrations=? WHERE id=? AND event_id=?").bind(limite, categoriaId, originalId).run();
-      if (!atualizada.meta?.changes) return resposta({ sucesso: false, mensagem: "Uma das categorias informadas não pertence a este evento ou não está disponível." }, 400);
+    for (const item of limitesCategoriasValidados) {
+      await env.DB.prepare("UPDATE categories SET max_registrations=? WHERE id=? AND event_id=?").bind(item.limite, item.categoriaId, originalId).run();
     }
     return resposta({ sucesso: true, dados: { id: originalId } });
   }
