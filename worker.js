@@ -2191,7 +2191,12 @@ async function cadastrarInscricaoD1(request, env) {
       : observacaoOriginal;
 
     const registros = [];
+    const statementsInscricao = [];
+    const dadosAtletas = [];
 
+    // Prepara todos os atletas antes de gravar qualquer um. O DB.batch do D1
+    // executa o lote em transação: se uma vaga não comportar a dupla inteira,
+    // nenhum dos dois registros fica persistido.
     for (const atleta of atletas) {
       const sufixo = categoriaDupla ? `-${atleta.indice}` : "";
       const numeroInscricao = `${numeroBase}${sufixo}`;
@@ -2207,7 +2212,7 @@ async function cadastrarInscricaoD1(request, env) {
       const valorAtleta = atleta.indice === 1 ? valorCentavos : 0;
       const cadastroCompleto = !categoriaDupla || atleta.indice === 1 || !isPublic;
 
-      await env.DB.prepare(`
+      statementsInscricao.push(env.DB.prepare(`
         INSERT INTO registrations (
           id,registration_number,plate_number,event_id,category_id,batch_id,
           name,cpf,cpf_normalized,email,phone,birth_date,state,city,pcd,team,
@@ -2241,9 +2246,20 @@ async function cadastrarInscricaoD1(request, env) {
         pairId,
         atleta.sexo || null,
         codigoAcessoHash
-      ).run();
+      ));
 
-      idsCriados.push(id);
+      dadosAtletas.push({
+        atleta, id, numeroInscricao, numeroPlaca, codigoAcesso,
+        valorAtleta
+      });
+    }
+
+    // Só considera os IDs criados depois que o lote inteiro foi confirmado.
+    await env.DB.batch(statementsInscricao);
+    idsCriados.push(...dadosAtletas.map(item => item.id));
+
+    for (const item of dadosAtletas) {
+      const { atleta, id, numeroInscricao, numeroPlaca, codigoAcesso, valorAtleta } = item;
 
       // O aceite de ciência é individual: no cadastro inicial da dupla, somente o Atleta 1 confirma.
       if (isPublic && atleta.indice === 1) {
