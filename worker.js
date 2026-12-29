@@ -623,13 +623,17 @@ async function gerenciarRetiradaKits(request, env) {
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     )
   `).run();
+  const pickupColumns = await env.DB.prepare("PRAGMA table_info(kit_pickups)").all();
+  if (!(pickupColumns.results || []).some(column => column.name === "picked_up_by_name")) {
+    await env.DB.prepare("ALTER TABLE kit_pickups ADD COLUMN picked_up_by_name TEXT").run();
+  }
 
   const action = String(body.action || "listar");
   if (action === "listar") {
     const result = await env.DB.prepare(`
       SELECT r.id,r.registration_number,r.plate_number,r.name,r.cpf,r.category_name,
         r.payment_status,r.is_courtesy,r.pair_id,
-        k.drive_file_id,k.photo_name,k.mime_type,k.photo_size,k.delivered_by_name,k.delivered_by_email,k.delivered_at
+        k.drive_file_id,k.photo_name,k.mime_type,k.photo_size,k.delivered_by_name,k.delivered_by_email,k.picked_up_by_name,k.delivered_at
       FROM registrations r
       LEFT JOIN kit_pickups k ON k.registration_id=r.id AND k.event_id=r.event_id
       WHERE r.event_id=?
@@ -646,15 +650,17 @@ async function gerenciarRetiradaKits(request, env) {
       nome:x.name,cpf:x.cpf,categoria:x.category_name,pagamento:x.payment_status,
       cortesia:Number(x.is_courtesy||0)===1,pairId:x.pair_id||"",
       retirado:Boolean(x.drive_file_id),fotoNome:x.photo_name||"",
-      entreguePor:x.delivered_by_name||"",entreguePorEmail:x.delivered_by_email||"",entregueEm:x.delivered_at||""
+      entreguePor:x.delivered_by_name||"",entreguePorEmail:x.delivered_by_email||"",retiradoPor:x.picked_up_by_name||x.name,entregueEm:x.delivered_at||""
     })),resumo:{total,retirados,pendentes:total-retirados}}});
   }
 
   if (action === "registrar") {
     const registrationId = String(body.registration_id || "").trim();
+    const pickedUpByName = String(body.picked_up_by_name || "").trim().slice(0,120);
     const mime = String(body.mime_type || "").toLowerCase();
     const fileBase64 = String(body.file_base64 || "");
     if (!registrationId) return resposta({sucesso:false,mensagem:"Atleta inválido."},400);
+    if (!pickedUpByName) return resposta({sucesso:false,mensagem:"Informe quem está retirando o kit."},400);
     if (!["image/jpeg","image/png","image/webp"].includes(mime)) return resposta({sucesso:false,mensagem:"Envie uma foto JPG, PNG ou WEBP."},400);
     if (!fileBase64 || fileBase64.length>7_000_000) return resposta({sucesso:false,mensagem:"Foto vazia ou maior que 5 MB."},400);
     let bytes;
@@ -695,9 +701,9 @@ async function gerenciarRetiradaKits(request, env) {
     const actorId=String(admin.id||"");
     const saved=await env.DB.prepare(`
       INSERT OR IGNORE INTO kit_pickups
-      (registration_id,event_id,drive_file_id,photo_name,mime_type,photo_size,delivered_by_id,delivered_by_name,delivered_by_email,delivered_at,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
-    `).bind(registrationId,evento,result.dados.fileId,fileName,mime,bytes.length,actorId,actorName,String(admin.email||"")).run();
+      (registration_id,event_id,drive_file_id,photo_name,mime_type,photo_size,delivered_by_id,delivered_by_name,delivered_by_email,picked_up_by_name,delivered_at,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+    `).bind(registrationId,evento,result.dados.fileId,fileName,mime,bytes.length,actorId,actorName,String(admin.email||""),pickedUpByName).run();
     if (!saved.meta?.changes) return resposta({sucesso:false,mensagem:"A retirada já foi registrada por outro usuário."},409);
     return resposta({sucesso:true,mensagem:"Retirada registrada com foto.",dados:{registration_id:registrationId,entreguePor:actorName}});
   }
