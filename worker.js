@@ -6151,7 +6151,7 @@ async function reenviarDocumentoRecusadoPublico(request, env) {
   const fileName=String(body.nome||'').trim();
   const mimeType=String(body.mimeType||'').toLowerCase();
   const base64=String(body.arquivoBase64||'').trim();
-  if(!evento||!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf)||!codigo||!reviewId)return resposta({sucesso:false,mensagem:'Dados de identificação incompletos.'},400);
+  if(!evento||!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf)||!reviewId)return resposta({sucesso:false,mensagem:'Informe um CPF válido e selecione o documento recusado.'},400);
   const registro=await env.DB.prepare("SELECT id,registration_number,name,cpf,cpf_normalized,email FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
   if(!registro)return resposta({sucesso:false,mensagem:'Não localizamos uma inscrição com este CPF.'},404);
   await garantirTabelaRevisaoDocumentos(env);
