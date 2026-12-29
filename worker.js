@@ -670,7 +670,8 @@ async function sincronizarRetiradaOfflineKits(request, env) {
   const token = String(body.offline_token || "").trim();
   const evento = String(body.evento || "").trim().toUpperCase();
   const deviceId = String(body.device_id || "").trim();
-  if (!token || !evento || !deviceId || String(body.action || "") !== "registrar") {
+  const action = String(body.action || "");
+  if (!token || !evento || !deviceId || !["registrar","listar"].includes(action)) {
     return resposta({sucesso:false,mensagem:"Autorização ou dados da sincronização offline inválidos."},400);
   }
   await garantirSchemaAutorizacaoOfflineKits(env);
@@ -687,11 +688,13 @@ async function sincronizarRetiradaOfflineKits(request, env) {
   if (!authorization || authorization.event_id !== evento || authorization.device_id !== deviceId) {
     return resposta({sucesso:false,mensagem:"Autorização offline inválida para este aparelho ou evento."},401);
   }
-  const pickedUpAt = Date.parse(String(body.picked_up_at || ""));
-  if (!Number.isFinite(pickedUpAt) ||
-      pickedUpAt < Number(authorization.issued_at)*1000 ||
-      pickedUpAt > Number(authorization.expires_at)*1000) {
-    return resposta({sucesso:false,mensagem:"Esta retirada foi registrada fora do período de autorização de 24 horas. Os dados continuam salvos no aparelho."},403);
+  if (action === "registrar") {
+    const pickedUpAt = Date.parse(String(body.picked_up_at || ""));
+    if (!Number.isFinite(pickedUpAt) ||
+        pickedUpAt < Number(authorization.issued_at)*1000 ||
+        pickedUpAt > Number(authorization.expires_at)*1000) {
+      return resposta({sucesso:false,mensagem:"Esta retirada foi registrada fora do período de autorização de 24 horas. Os dados continuam salvos no aparelho."},403);
+    }
   }
   if (!(await acessoEventoPermitido(authorization,evento,env))) {
     return resposta({sucesso:false,mensagem:"O acesso deste usuário ao evento foi revogado ou o evento está inativo."},403);
