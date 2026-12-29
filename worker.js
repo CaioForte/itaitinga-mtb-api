@@ -743,7 +743,7 @@ async function gerenciarRetiradaKits(request, env) {
       env.DB.prepare(`
         INSERT INTO kit_pickup_audit
         (event_id,registration_id,action,performed_by_id,performed_by_name,performed_by_email,picked_up_by_name,photo_name)
-        SELECT ?,?, 'KIT_RETIRADO', ?,?,?,?,?,?
+        SELECT ?,?, 'KIT_RETIRADO', ?,?,?,?,?
         WHERE changes() > 0
       `.bind(evento,registrationId,actorId,actorName,String(admin.email||""),pickedUpByName,fileName)
     ]);
