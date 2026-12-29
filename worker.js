@@ -177,6 +177,22 @@ function compararHashes(a, b) {
 
 
 
+let colunaAcessoRetiradaKitsPronta = false;
+
+async function garantirColunaAcessoRetiradaKits(env) {
+  if (colunaAcessoRetiradaKitsPronta) return;
+  const colunas = await env.DB.prepare("PRAGMA table_info(admins)").all();
+  if (!(colunas.results || []).some(coluna => coluna.name === "kit_pickup_only")) {
+    try {
+      await env.DB.prepare("ALTER TABLE admins ADD COLUMN kit_pickup_only INTEGER NOT NULL DEFAULT 0").run();
+    } catch (erro) {
+      const atualizadas = await env.DB.prepare("PRAGMA table_info(admins)").all();
+      if (!(atualizadas.results || []).some(coluna => coluna.name === "kit_pickup_only")) throw erro;
+    }
+  }
+  colunaAcessoRetiradaKitsPronta = true;
+}
+
 async function validarSessao(token, env) {
 
   if (!token || typeof token !== "string") return null;
@@ -191,7 +207,7 @@ async function validarSessao(token, env) {
 
   return await env.DB.prepare(`
 
-    SELECT a.id, a.name, a.email, COALESCE(a.is_superadmin, 0) AS is_superadmin
+    SELECT a.id, a.name, a.email, COALESCE(a.is_superadmin, 0) AS is_superadmin, COALESCE(a.kit_pickup_only, 0) AS kit_pickup_only
 
     FROM sessions s
 
@@ -348,7 +364,7 @@ async function fazerLogin(request, env) {
 
   const admin = await env.DB.prepare(`
 
-    SELECT id, name, email, password_hash, password_salt, active, is_superadmin
+    SELECT id, name, email, password_hash, password_salt, active, is_superadmin, COALESCE(kit_pickup_only, 0) AS kit_pickup_only
 
     FROM admins
 
