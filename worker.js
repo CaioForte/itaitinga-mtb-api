@@ -5850,7 +5850,12 @@ async function consultarInscricaoPublica(request, env) {
     const atleta=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
     if(!atleta)return resposta({sucesso:false,mensagem:"Não localizamos uma inscrição com este CPF."},404);
     const categoria=await env.DB.prepare("SELECT c.required_documents,c.is_local,r.name AS route_name FROM categories c LEFT JOIN routes r ON r.id=c.route_id AND r.event_id=c.event_id WHERE c.event_id=? AND lower(c.name)=lower(?) LIMIT 1").bind(evento,atleta.category_name).first();
-    if(!codigoAcesso){
+    let parceiroPagoSemCodigo=false;
+    if(!codigoAcesso && atleta.pair_id && String(atleta.registration_number||"").endsWith("-2")){
+      const parceiro=await env.DB.prepare("SELECT payment_status FROM registrations WHERE event_id=? AND pair_id=? AND id<>? LIMIT 1").bind(evento,atleta.pair_id,atleta.id).first();
+      parceiroPagoSemCodigo=String(parceiro?.payment_status||"").trim().toUpperCase()==="PAGO";
+    }
+    if(!codigoAcesso && !parceiroPagoSemCodigo){
       let membroPagamento=atleta;
       let pagamentoResumo=String(atleta.payment_status||"");
       if(atleta.pair_id){
