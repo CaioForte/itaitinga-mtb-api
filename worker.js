@@ -629,9 +629,79 @@ if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(inicio) || instanteDataHoraEvento(in
 }
 
 
-async function gerenciarRetiradaKits(request, env) {
+async function garantirSchemaAutorizacaoOfflineKits(env) {
+  await env.DB.prepare(`
+    CREATE TABLE IF NOT EXISTS kit_pickup_offline_tokens (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      token_hash TEXT NOT NULL UNIQUE,
+      admin_id TEXT NOT NULL,
+      event_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      issued_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )
+  `).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_kit_pickup_offline_tokens_admin_event ON kit_pickup_offline_tokens(admin_id,event_id,device_id)").run();
+}
+
+async function emitirAutorizacaoOfflineKits(request, env) {
   const body = await request.json().catch(() => ({}));
   const admin = await validarSessao(body.token, env);
+  if (!admin) return resposta({sucesso:false,mensagem:"Sessão inválida ou expirada. Entre novamente para preparar o acesso offline."},401);
+  const evento = String(body.evento || "").trim().toUpperCase();
+  const deviceId = String(body.device_id || "").trim();
+  if (!evento || !(await acessoEventoPermitido(admin,evento,env))) return resposta({sucesso:false,mensagem:"Você não possui acesso a este evento."},403);
+  if (!/^[A-Za-z0-9_-]{16,100}$/.test(deviceId)) return resposta({sucesso:false,mensagem:"Identificação do aparelho inválida."},400);
+  await garantirSchemaAutorizacaoOfflineKits(env);
+  const token = crypto.randomUUID() + crypto.randomUUID();
+  const tokenHash = await gerarHashToken(token);
+  const issuedAt = Math.floor(Date.now()/1000);
+  const expiresAt = issuedAt + 24*60*60;
+  await env.DB.prepare(`
+    INSERT INTO kit_pickup_offline_tokens(token_hash,admin_id,event_id,device_id,issued_at,expires_at)
+    VALUES(?,?,?,?,?,?)
+  `).bind(tokenHash,String(admin.id),evento,deviceId,issuedAt,expiresAt).run();
+  return resposta({sucesso:true,dados:{token,device_id:deviceId,issued_at:issuedAt,expires_at:expiresAt,validade_horas:24}});
+}
+
+async function sincronizarRetiradaOfflineKits(request, env) {
+  const body = await request.clone().json().catch(() => ({}));
+  const token = String(body.offline_token || "").trim();
+  const evento = String(body.evento || "").trim().toUpperCase();
+  const deviceId = String(body.device_id || "").trim();
+  if (!token || !evento || !deviceId || String(body.action || "") !== "registrar") {
+    return resposta({sucesso:false,mensagem:"Autorização ou dados da sincronização offline inválidos."},400);
+  }
+  await garantirSchemaAutorizacaoOfflineKits(env);
+  const tokenHash = await gerarHashToken(token);
+  const authorization = await env.DB.prepare(`
+    SELECT t.admin_id,t.event_id,t.device_id,t.issued_at,t.expires_at,
+           a.id,a.name,a.email,COALESCE(a.is_superadmin,0) AS is_superadmin,
+           COALESCE(a.kit_pickup_only,0) AS kit_pickup_only
+    FROM kit_pickup_offline_tokens t
+    INNER JOIN admins a ON a.id=t.admin_id
+    WHERE t.token_hash=? AND a.active=1
+    LIMIT 1
+  `).bind(tokenHash).first();
+  if (!authorization || authorization.event_id !== evento || authorization.device_id !== deviceId) {
+    return resposta({sucesso:false,mensagem:"Autorização offline inválida para este aparelho ou evento."},401);
+  }
+  const pickedUpAt = Date.parse(String(body.picked_up_at || ""));
+  if (!Number.isFinite(pickedUpAt) ||
+      pickedUpAt < Number(authorization.issued_at)*1000 ||
+      pickedUpAt > Number(authorization.expires_at)*1000) {
+    return resposta({sucesso:false,mensagem:"Esta retirada foi registrada fora do período de autorização de 24 horas. Os dados continuam salvos no aparelho."},403);
+  }
+  if (!(await acessoEventoPermitido(authorization,evento,env))) {
+    return resposta({sucesso:false,mensagem:"O acesso deste usuário ao evento foi revogado ou o evento está inativo."},403);
+  }
+  return await gerenciarRetiradaKits(request,env,authorization);
+}
+
+async function gerenciarRetiradaKits(request, env, adminOverride = null) {
+  const body = await request.json().catch(() => ({}));
+  const admin = adminOverride || await validarSessao(body.token, env);
   if (!admin) return resposta({ sucesso:false, mensagem:"Sessão inválida ou expirada." },401);
   const evento = String(body.evento || "").trim().toUpperCase();
   if (!evento || !(await acessoEventoPermitido(admin,evento,env))) {
@@ -5948,7 +6018,8 @@ export default {
         await garantirColunaAcessoRetiradaKits(env);
         const rotasPermitidasPerfilKits = new Set([
           "/admin/login", "/admin/logout", "/admin/me",
-          "/admin/kit-pickups", "/admin/kit-pickup-photo"
+          "/admin/kit-pickups", "/admin/kit-pickup-photo",
+          "/admin/kit-pickup-offline-auth", "/admin/kit-pickups-offline-sync"
         ]);
         if (!rotasPermitidasPerfilKits.has(url.pathname)) {
           const bodyAcesso = await request.clone().json().catch(() => ({}));
@@ -6127,6 +6198,12 @@ export default {
 
       if (url.pathname === "/admin/users" && request.method === "POST") {
         return await gerenciarUsuarios(request, env);
+      }
+      if (url.pathname === "/admin/kit-pickup-offline-auth" && request.method === "POST") {
+        return await emitirAutorizacaoOfflineKits(request,env);
+      }
+      if (url.pathname === "/admin/kit-pickups-offline-sync" && request.method === "POST") {
+        return await sincronizarRetiradaOfflineKits(request,env);
       }
       if (url.pathname === "/admin/kit-pickups" && request.method === "POST") {
         const acessoNegado = await validarAcessoEventoRequisicao(request, env);
