@@ -839,7 +839,7 @@ async function gerenciarRetiradaKits(request, env, adminOverride = null) {
         (event_id,registration_id,action,performed_by_id,performed_by_name,performed_by_email,picked_up_by_name,photo_name,created_at)
         SELECT ?,?, 'KIT_RETIRADO', ?,?,?,?,?,COALESCE(?,CURRENT_TIMESTAMP)
         WHERE changes() > 0
-      `.bind(evento,registrationId,actorId,actorName,String(admin.email||""),pickedUpByName,fileName,pickedUpAt)
+      `).bind(evento,registrationId,actorId,actorName,String(admin.email||""),pickedUpByName,fileName,pickedUpAt)
     ]);
     if (!saved?.[0]?.meta?.changes) return resposta({sucesso:false,mensagem:"A retirada já foi registrada por outro usuário."},409);
     if (!saved?.[1]?.meta?.changes) {
