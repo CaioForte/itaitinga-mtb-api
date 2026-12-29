@@ -5684,7 +5684,7 @@ export default {
 
         const [result, lote] = await Promise.all([
           env.DB.prepare(`
-            SELECT c.id, c.name, c.min_age, c.max_age, c.is_local, c.participation_type, c.composition, c.required_documents, c.route_id,
+            SELECT c.id, c.name, c.min_age, c.max_age, c.max_registrations, c.is_local, c.participation_type, c.composition, c.required_documents, c.route_id,
                    r.name AS route_name, r.distance_km AS route_distance_km
             FROM categories c
             LEFT JOIN routes r ON r.id = c.route_id AND r.event_id = c.event_id AND r.active = 1
