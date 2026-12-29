@@ -1680,6 +1680,37 @@ async function garantirLimitesInscricoesSchema(env) {
       // Recria os gatilhos para aplicar a regra de capacidade somente a pagamentos confirmados.
       await env.DB.prepare("DROP TRIGGER IF EXISTS trg_registration_capacity_insert").run();
       await env.DB.prepare("DROP TRIGGER IF EXISTS trg_registration_capacity_update").run();
+      await env.DB.prepare("DROP TRIGGER IF EXISTS trg_registration_capacity_reservation_insert").run();
+      await env.DB.prepare(`
+        CREATE TRIGGER trg_registration_capacity_reservation_insert
+        BEFORE INSERT ON registrations
+        BEGIN
+          SELECT CASE WHEN (SELECT max_registrations FROM events WHERE id=NEW.event_id) IS NOT NULL
+            AND (
+              (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND pair_id IS NULL
+                AND UPPER(COALESCE(payment_status,''))='PAGO'
+                AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA'))
+              + (SELECT COUNT(DISTINCT pair_id) * 2 FROM registrations WHERE event_id=NEW.event_id AND pair_id IS NOT NULL
+                AND (NEW.pair_id IS NULL OR pair_id <> NEW.pair_id)
+                AND UPPER(COALESCE(payment_status,''))='PAGO'
+                AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA'))
+              + CASE WHEN NEW.pair_id IS NULL THEN 1 ELSE 2 END
+            ) > (SELECT max_registrations FROM events WHERE id=NEW.event_id)
+            THEN RAISE(ABORT, 'LIMITE_EVENTO_ATINGIDO') END;
+          SELECT CASE WHEN (SELECT max_registrations FROM categories WHERE id=NEW.category_id AND event_id=NEW.event_id) IS NOT NULL
+            AND (
+              (SELECT COUNT(*) FROM registrations WHERE event_id=NEW.event_id AND category_id=NEW.category_id AND pair_id IS NULL
+                AND UPPER(COALESCE(payment_status,''))='PAGO'
+                AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA'))
+              + (SELECT COUNT(DISTINCT pair_id) * 2 FROM registrations WHERE event_id=NEW.event_id AND category_id=NEW.category_id AND pair_id IS NOT NULL
+                AND (NEW.pair_id IS NULL OR pair_id <> NEW.pair_id)
+                AND UPPER(COALESCE(payment_status,''))='PAGO'
+                AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA'))
+              + CASE WHEN NEW.pair_id IS NULL THEN 1 ELSE 2 END
+            ) > (SELECT max_registrations FROM categories WHERE id=NEW.category_id AND event_id=NEW.event_id)
+            THEN RAISE(ABORT, 'LIMITE_CATEGORIA_ATINGIDO') END;
+        END
+      `).run();
       await env.DB.prepare(`
         CREATE TRIGGER trg_registration_capacity_insert
         BEFORE INSERT ON registrations
