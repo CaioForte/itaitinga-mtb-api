@@ -3162,6 +3162,21 @@ case "emailPagamentoConfirmadoWorker": {
   return resposta_(true, { enviado: true });
 }
 
+case "emailRevisaoDocumentoWorker": {
+  const esperado = PropertiesService.getScriptProperties().getProperty("CLOUDFLARE_UPLOAD_SECRET");
+  if (!esperado || String(body.internalSecret || "") !== esperado) throw new Error("Solicitação interna não autorizada.");
+  const dados = body.dados || {};
+  const email = String(dados.email || "").trim();
+  if (!email) return resposta_(true, { enviado: false, motivo: "E-mail não cadastrado." });
+  const aprovado = dados.aprovado === true;
+  const assunto = aprovado ? "Documento aprovado - Itaitinga MTB Race" : "Documento precisa ser corrigido - Itaitinga MTB Race";
+  const mensagem = aprovado
+    ? "Olá, " + String(dados.nome || "atleta") + "! Seu documento " + String(dados.tipoDocumento || "") + " foi aprovado pela organização da " + String(dados.evento || "Itaitinga MTB Race") + "."
+    : "Olá, " + String(dados.nome || "atleta") + "! O documento " + String(dados.tipoDocumento || "") + " da inscrição " + String(dados.numeroInscricao || "") + " foi recusado. Motivo: " + String(dados.motivo || "") + ". Envie o documento correto até " + String(dados.prazo || "") + " pelo site de inscrições, consultando seu CPF e código de acesso. Se precisar de ajuda, entre em contato com a organização.";
+  MailApp.sendEmail({to: email, subject: assunto, body: mensagem, name: "Itaitinga MTB Race"});
+  return resposta_(true, { enviado: true });
+}
+
 case "uploadAnexoInscricaoWorker": {
   const esperado = PropertiesService.getScriptProperties().getProperty("CLOUDFLARE_UPLOAD_SECRET");
   if (!esperado || String(body.internalSecret || "") !== esperado) throw new Error("Solicitação interna não autorizada.");
