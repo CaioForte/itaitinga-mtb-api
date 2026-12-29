@@ -2649,17 +2649,19 @@ async function cadastrarInscricaoD1(request, env) {
           numeroInscricao
         );
 
+        const documentId = `RDOC-${crypto.randomUUID().toUpperCase()}`;
         await env.DB.prepare(`
           INSERT INTO registration_documents (
             id,registration_id,file_name,object_key,content_type
           ) VALUES (?,?,?,?,?)
         `).bind(
-          `RDOC-${crypto.randomUUID().toUpperCase()}`,
+          documentId,
           id,
           `${String(doc.tipo).toUpperCase()} - ${String(doc.nome || "documento")}`,
           `drive:${salvo.fileId}`,
           String(doc.mimeType || "application/octet-stream")
         ).run();
+        await registrarDocumentoNaFila(env, documentId, evento, id, doc.tipo);
 
         arquivos.push({
           nome: salvo.nome || doc.nome,
@@ -5349,7 +5351,7 @@ async function completarCadastroAtletaDuplaPublico(request, env) {
       else if(mime==="image/webp")assinaturaValida=bytes.length>=12&&comecaCom([0x52,0x49,0x46,0x46])&&bytes[8]===0x57&&bytes[9]===0x45&&bytes[10]===0x42&&bytes[11]===0x50;
       if(!assinaturaValida)return resposta({sucesso:false,mensagem:"O conteúdo do arquivo não corresponde ao formato informado."},400);
     }
-    for(const d of docs){const salvo=await uploadDocumentoInscricaoDrive(env,{...d,evento,nomeAtleta:nome,cpf},String(registro.registration_number||"").split("-")[0]);await env.DB.prepare("INSERT INTO registration_documents(id,registration_id,file_name,object_key,content_type) VALUES(?,?,?,?,?)").bind("RDOC-"+crypto.randomUUID().toUpperCase(),registro.id,String(d.tipo).toUpperCase()+" - "+String(d.nome||"documento"),"drive:"+salvo.fileId,String(d.mimeType||"application/octet-stream")).run();}
+    for(const d of docs){const salvo=await uploadDocumentoInscricaoDrive(env,{...d,evento,nomeAtleta:nome,cpf},String(registro.registration_number||"").split("-")[0]);const documentId="RDOC-"+crypto.randomUUID().toUpperCase();await env.DB.prepare("INSERT INTO registration_documents(id,registration_id,file_name,object_key,content_type) VALUES(?,?,?,?,?)").bind(documentId,registro.id,String(d.tipo).toUpperCase()+" - "+String(d.nome||"documento"),"drive:"+salvo.fileId,String(d.mimeType||"application/octet-stream")).run();await registrarDocumentoNaFila(env,documentId,evento,registro.id,d.tipo);}
     const pagamentoDividido=Number(registro.amount_cents||0)>0&&Number(parceiro?.amount_cents||0)>0;
     const pago=String(registro.payment_status||"").toUpperCase()==="PAGO"||(!pagamentoDividido&&String(parceiro?.payment_status||"").toUpperCase()==="PAGO");
     await env.DB.prepare("UPDATE registrations SET name=?,email=?,phone=?,birth_date=?,sex=?,state=?,city=?,pcd=?,team=?,payment_status=CASE WHEN ?=1 THEN 'PAGO' ELSE payment_status END,registration_status=CASE WHEN ?=1 THEN 'CONFIRMADO' ELSE 'PENDENTE' END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND event_id=? AND pair_id=?").bind(nome,email,telefone,nascimento,sexo,estado,cidade,pcd,equipe||null,pago?1:0,pago?1:0,registro.id,evento,registro.pair_id).run();
@@ -5971,6 +5973,19 @@ async function consultarInscricaoPublica(request, env) {
     const valorTotalDupla=atleta.pair_id?registros.reduce((s,x)=>s+Number(x.amount_cents||0),0)/100:Number(atleta.amount_cents||0)/100;
     const docs=documentosCategoria(categoria?.required_documents);
     if(Number(categoria?.is_local)===1&&!docs.includes("COMPROVANTE_RESIDENCIA"))docs.push("COMPROVANTE_RESIDENCIA");
+    await garantirTabelaRevisaoDocumentos(env);
+    const revisoesResult=await env.DB.prepare(`
+      SELECT v.id,v.document_type,v.status,v.reason,v.deadline_date,d.file_name
+      FROM registration_document_reviews v
+      INNER JOIN registration_documents d ON d.id=v.document_id
+      WHERE v.registration_id=? AND v.id=(
+        SELECT v2.id FROM registration_document_reviews v2
+        WHERE v2.registration_id=v.registration_id AND v2.document_type=v.document_type
+        ORDER BY v2.created_at DESC,v2.rowid DESC LIMIT 1
+      )
+      ORDER BY v.document_type
+    `).bind(atleta.id).all();
+    const documentosRevisao=(revisoesResult.results||[]).map(x=>({reviewId:x.id,tipo:x.document_type,status:x.status,motivo:x.reason||"",prazo:x.deadline_date||"",nomeArquivo:x.file_name||""}));
     return resposta({sucesso:true,dados:{
       dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",percurso:categoria?.route_name||"",pagamento:atleta.payment_status||"",
       statusInscricao:atleta.pair_id?(duplaCompleta?"CONFIRMADO":"PENDENTE"):(atleta.registration_status||""),duplaCompleta,
@@ -5985,12 +6000,172 @@ async function consultarInscricaoPublica(request, env) {
       opcaoPagamentoSelecionada:Boolean(principal.order_nsu||principal.checkout_url),
       opcaoPagamentoAlteravel:Boolean(principal.order_nsu&&!/(?:DUPLA|A1)$/.test(String(principal.order_nsu||""))),
       valorTotalDupla,
-      documentosObrigatorios:docs,
+      documentosObrigatorios:docs,documentosRevisao,
       atletas:[{nome:atleta.name||"",numeroInscricao:atleta.registration_number||"",numeroPlaca:atleta.plate_number==null?"":String(atleta.plate_number),pagamento:atleta.payment_status||"",statusInscricao:atleta.registration_status||""}]
     }});
   }catch(erro){console.error("ERRO NA CONSULTA PÚBLICA:",erro?.message||String(erro));return resposta({sucesso:false,mensagem:"Não foi possível consultar a inscrição. Tente novamente."},500);}
 }
 
+
+
+/* =====================================================
+   REVISÃO DE DOCUMENTOS DE INSCRIÇÃO
+   ===================================================== */
+async function garantirTabelaRevisaoDocumentos(env) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS registration_document_reviews (
+    id TEXT PRIMARY KEY,
+    document_id TEXT NOT NULL UNIQUE,
+    event_id TEXT NOT NULL,
+    registration_id TEXT NOT NULL,
+    document_type TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'PENDENTE',
+    reason TEXT,
+    deadline_date TEXT,
+    reviewed_by_id TEXT,
+    reviewed_by_name TEXT,
+    reviewed_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`).run();
+  await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_registration_document_reviews_event_status ON registration_document_reviews(event_id,status,created_at)").run();
+  // Migra anexos já existentes para a fila, sem alterar nem excluir arquivos.
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO registration_document_reviews
+      (id,document_id,event_id,registration_id,document_type,status)
+    SELECT 'DREV-' || upper(hex(randomblob(16))),d.id,r.event_id,d.registration_id,
+      CASE WHEN instr(d.file_name,' - ')>0 THEN upper(substr(d.file_name,1,instr(d.file_name,' - ')-1)) ELSE 'ANEXO' END,
+      'PENDENTE'
+    FROM registration_documents d
+    INNER JOIN registrations r ON r.id=d.registration_id
+    WHERE d.object_key LIKE 'drive:%'
+  `).run();
+}
+async function registrarDocumentoNaFila(env, documentoId, evento, inscricaoId, tipo) {
+  await garantirTabelaRevisaoDocumentos(env);
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO registration_document_reviews
+      (id,document_id,event_id,registration_id,document_type,status)
+    VALUES (?,?,?,?,?,'PENDENTE')
+  `).bind('DREV-'+crypto.randomUUID().toUpperCase(),documentoId,evento,inscricaoId,String(tipo||'ANEXO').toUpperCase()).run();
+}
+function hojeFortalezaDocumento_() {
+  return new Intl.DateTimeFormat('en-CA',{timeZone:'America/Fortaleza',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+}
+function prazoReenvioDocumento_(fimInscricoes, hoje=hojeFortalezaDocumento_()) {
+  const encerramento=String(fimInscricoes||'').slice(0,10);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(encerramento)) throw new Error('O evento não possui uma data válida de encerramento das inscrições.');
+  const [ano,mes,dia]=encerramento.split('-').map(Number);
+  const corteDate=new Date(Date.UTC(ano,mes-1,dia-5));
+  const corte=corteDate.toISOString().slice(0,10);
+  return hoje < corte ? corte : encerramento;
+}
+async function notificarRevisaoDocumento_(env, dados) {
+  if(!env.GAS_WEBAPP_URL || !env.GAS_UPLOAD_SECRET || !dados.email) return {enviado:false};
+  const upstream=await fetch(env.GAS_WEBAPP_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({
+    action:'emailRevisaoDocumentoWorker',internalSecret:env.GAS_UPLOAD_SECRET,dados
+  }),redirect:'follow'});
+  const raw=await upstream.text();let result={};try{result=JSON.parse(raw);}catch(_){}
+  if(!upstream.ok||!result.sucesso) throw new Error(result.mensagem||'Não foi possível enviar o aviso por e-mail.');
+  return {enviado:true};
+}
+async function gerenciarRevisaoDocumentos(request, env) {
+  const body=await request.json().catch(()=>({}));
+  const admin=await validarSessao(body.token,env);
+  if(!admin)return resposta({sucesso:false,mensagem:'Sessão inválida ou expirada.'},401);
+  const evento=String(body.evento||'').trim().toUpperCase();
+  if(!evento)return resposta({sucesso:false,mensagem:'Selecione um evento.'},400);
+  if(!(await acessoEventoPermitido(admin,evento,env)))return resposta({sucesso:false,mensagem:'Você não possui acesso a este evento.'},403);
+  await garantirTabelaRevisaoDocumentos(env);
+  const action=String(body.action||'listar').toLowerCase();
+  if(action==='listar'){
+    const rows=await env.DB.prepare(`
+      SELECT v.id AS review_id,v.document_id,v.registration_id,v.document_type,v.status,v.reason,v.deadline_date,
+        v.reviewed_by_name,v.reviewed_at,v.created_at,d.file_name,d.object_key,d.content_type,
+        r.registration_number,r.name AS athlete_name,r.email,r.category_name
+      FROM registration_document_reviews v
+      INNER JOIN registration_documents d ON d.id=v.document_id
+      INNER JOIN registrations r ON r.id=v.registration_id
+      WHERE v.event_id=? AND v.id=(
+        SELECT v2.id FROM registration_document_reviews v2
+        WHERE v2.registration_id=v.registration_id AND v2.document_type=v.document_type
+        ORDER BY v2.created_at DESC,v2.rowid DESC LIMIT 1
+      )
+      ORDER BY CASE v.status WHEN 'PENDENTE' THEN 0 WHEN 'RECUSADO' THEN 1 ELSE 2 END,v.created_at ASC
+    `).bind(evento).all();
+    return resposta({sucesso:true,dados:{documentos:(rows.results||[]).map(x=>({
+      reviewId:x.review_id,documentId:x.document_id,registrationId:x.registration_id,
+      tipo:x.document_type,status:x.status,motivo:x.reason||'',prazo:x.deadline_date||'',
+      revisadoPor:x.reviewed_by_name||'',revisadoEm:x.reviewed_at||'',enviadoEm:x.created_at||'',
+      nomeArquivo:x.file_name||'',fileId:String(x.object_key||'').startsWith('drive:')?String(x.object_key).slice(6):'',
+      mimeType:x.content_type||'',numeroInscricao:x.registration_number||'',atleta:x.athlete_name||'',
+      email:x.email||'',categoria:x.category_name||''
+    }))}});
+  }
+  const reviewId=String(body.reviewId||'').trim();
+  if(!reviewId)return resposta({sucesso:false,mensagem:'Documento inválido.'},400);
+  const item=await env.DB.prepare(`
+    SELECT v.*,d.file_name,d.object_key,r.registration_number,r.name,r.email,r.category_name
+    FROM registration_document_reviews v
+    INNER JOIN registration_documents d ON d.id=v.document_id
+    INNER JOIN registrations r ON r.id=v.registration_id
+    WHERE v.id=? AND v.event_id=? LIMIT 1
+  `).bind(reviewId,evento).first();
+  if(!item)return resposta({sucesso:false,mensagem:'Documento não encontrado.'},404);
+  if(item.status!=='PENDENTE')return resposta({sucesso:false,mensagem:'Este documento já foi analisado ou substituído. Atualize a fila.'},409);
+  if(action==='aprovar'||action==='aprovar_documento'){
+    await env.DB.prepare("UPDATE registration_document_reviews SET status='APROVADO',reason=NULL,deadline_date=NULL,reviewed_by_id=?,reviewed_by_name=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=? AND status='PENDENTE'").bind(admin.id,admin.name||admin.email||'Administrador',reviewId).run();
+  } else if(action==='recusar'||action==='recusar_documento'){
+    const motivo=String(body.motivo||'').trim();
+    if(motivo.length<5||motivo.length>1000)return resposta({sucesso:false,mensagem:'Informe um motivo de recusa com pelo menos 5 caracteres.'},400);
+    const eventInfo=await env.DB.prepare("SELECT registration_end_date FROM events WHERE id=? LIMIT 1").bind(evento).first();
+    let prazo;try{prazo=prazoReenvioDocumento_(eventInfo?.registration_end_date);}catch(e){return resposta({sucesso:false,mensagem:e.message},409);}
+    await env.DB.prepare("UPDATE registration_document_reviews SET status='RECUSADO',reason=?,deadline_date=?,reviewed_by_id=?,reviewed_by_name=?,reviewed_at=CURRENT_TIMESTAMP WHERE id=? AND status='PENDENTE'").bind(motivo,prazo,admin.id,admin.name||admin.email||'Administrador',reviewId).run();
+    try {
+      await notificarRevisaoDocumento_(env,{nome:item.name,email:item.email,evento,numeroInscricao:item.registration_number,categoria:item.category_name,tipoDocumento:item.document_type,motivo,prazo});
+    } catch(error) {
+      console.error('Falha ao notificar recusa documental:',error?.message||String(error));
+      return resposta({sucesso:true,mensagem:'Documento recusado e prazo registrado, mas o aviso por e-mail não foi enviado. Verifique a integração de e-mail.',dados:{prazo,notificacaoEnviada:false}});
+    }
+    return resposta({sucesso:true,mensagem:'Documento recusado. O atleta foi avisado por e-mail.',dados:{prazo,notificacaoEnviada:Boolean(item.email)}});
+  } else return resposta({sucesso:false,mensagem:'Ação de revisão inválida.'},400);
+  if(action==='aprovar'||action==='aprovar_documento'){
+    try{await notificarRevisaoDocumento_(env,{nome:item.name,email:item.email,evento,numeroInscricao:item.registration_number,categoria:item.category_name,tipoDocumento:item.document_type,aprovado:true});}
+    catch(error){console.error('Falha ao notificar aprovação documental:',error?.message||String(error));}
+  }
+  return resposta({sucesso:true,mensagem:action==='aprovar'?'Documento aprovado.':'Revisão atualizada.'});
+}
+async function reenviarDocumentoRecusadoPublico(request, env) {
+  const body=await request.json().catch(()=>({}));
+  const evento=String(body.evento||'').trim().toUpperCase();
+  const cpf=String(body.cpf||'').replace(/\D/g,'');
+  const codigo=String(body.codigoAcesso||'').trim();
+  const reviewId=String(body.reviewId||'').trim();
+  const fileName=String(body.nome||'').trim();
+  const mimeType=String(body.mimeType||'').toLowerCase();
+  const base64=String(body.arquivoBase64||'').trim();
+  if(!evento||!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf)||!codigo||!reviewId)return resposta({sucesso:false,mensagem:'Dados de identificação incompletos.'},400);
+  const registro=await env.DB.prepare("SELECT id,registration_number,name,cpf,cpf_normalized,email,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
+  if(!registro||!(await validarCodigoAcessoRegistro(registro,codigo)))return resposta({sucesso:false,mensagem:'Código de acesso inválido.'},403);
+  await garantirTabelaRevisaoDocumentos(env);
+  const review=await env.DB.prepare("SELECT * FROM registration_document_reviews WHERE id=? AND event_id=? AND registration_id=? LIMIT 1").bind(reviewId,evento,registro.id).first();
+  if(!review||review.status!=='RECUSADO')return resposta({sucesso:false,mensagem:'Este documento não está aguardando reenvio.'},409);
+  const hoje=hojeFortalezaDocumento_();
+  if(!review.deadline_date||hoje>String(review.deadline_date))return resposta({sucesso:false,mensagem:'O prazo para reenvio deste documento terminou. Entre em contato com a organização.'},409);
+  if(!fileName||fileName.length>180||!new Set(['application/pdf','image/jpeg','image/png','image/webp']).has(mimeType))return resposta({sucesso:false,mensagem:'Envie um arquivo PDF, JPG, PNG ou WEBP.'},400);
+  if(!base64||base64.length>7*1024*1024||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))return resposta({sucesso:false,mensagem:'Arquivo vazio ou maior que 5 MB.'},400);
+  let binary;try{binary=atob(base64);}catch(_){return resposta({sucesso:false,mensagem:'Arquivo inválido.'},400);}
+  if(!binary.length||binary.length>5*1024*1024)return resposta({sucesso:false,mensagem:'O arquivo deve ter no máximo 5 MB.'},400);
+  const bytes=Uint8Array.from(binary,c=>c.charCodeAt(0));
+  const starts=a=>a.every((v,i)=>bytes[i]===v);
+  const valid=mimeType==='application/pdf'?starts([0x25,0x50,0x44,0x46,0x2D]):mimeType==='image/jpeg'?starts([0xFF,0xD8,0xFF]):mimeType==='image/png'?starts([0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A]):bytes.length>=12&&starts([0x52,0x49,0x46,0x46])&&bytes[8]===0x57&&bytes[9]===0x45&&bytes[10]===0x42&&bytes[11]===0x50;
+  if(!valid)return resposta({sucesso:false,mensagem:'O conteúdo do arquivo não corresponde ao formato informado.'},400);
+  try{
+    const salvo=await uploadDocumentoInscricaoDrive(env,{evento,nome:fileName,mimeType,arquivoBase64:base64,tipo:review.document_type,nomeAtleta:registro.name,cpf:registro.cpf_normalized},registro.registration_number);
+    const documentId='RDOC-'+crypto.randomUUID().toUpperCase();
+    await env.DB.prepare("INSERT INTO registration_documents(id,registration_id,file_name,object_key,content_type) VALUES(?,?,?,?,?)").bind(documentId,registro.id,String(salvo.nome||fileName),'drive:'+salvo.fileId,String(salvo.mimeType||mimeType)).run();
+    await registrarDocumentoNaFila(env,documentId,evento,registro.id,review.document_type);
+    return resposta({sucesso:true,mensagem:'Documento reenviado e encaminhado para nova análise.'});
+  }catch(error){console.error('ERRO AO RECEBER REENVIO DE DOCUMENTO:',error?.message||String(error));return resposta({sucesso:false,mensagem:error?.message||'Não foi possível reenviar o documento.'},502);}
+}
 
 export default {
 
@@ -6254,6 +6429,17 @@ export default {
           const status = /somente no Worker PRODUCAO|não configurado|não configurada|inválida|incompatível|não foi possível validar o schema/i.test(mensagem) ? 503 : 502;
           return resposta({ sucesso: false, mensagem }, status);
         }
+      }
+
+      if (url.pathname === "/admin/document-reviews" && request.method === "POST") {
+        const acessoNegado = await validarAcessoEventoRequisicao(request, env);
+        if (acessoNegado) return acessoNegado;
+        return await gerenciarRevisaoDocumentos(request, env);
+      }
+      if (url.pathname === "/public/registration-document-resubmit" && request.method === "POST") {
+        const limitePublico = await verificarLimiteApiPublica(request, env, "registration-document-resubmit", 5, 600000, 900000);
+        if (limitePublico) return limitePublico;
+        return await reenviarDocumentoRecusadoPublico(request, env);
       }
 
       if (url.pathname === "/admin/dashboard" && request.method === "POST") {
