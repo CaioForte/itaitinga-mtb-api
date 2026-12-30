@@ -6179,11 +6179,11 @@ async function reenviarDocumentoRecusadoPublico(request, env) {
 
 
 async function iniciarBackupD1(env, origem, ctx) {
-  await env.DB.prepare(\`CREATE TABLE IF NOT EXISTS d1_backup_runs (
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS d1_backup_runs (
     id TEXT PRIMARY KEY, status TEXT NOT NULL, origin TEXT NOT NULL,
     file_name TEXT, size_bytes INTEGER, drive_file_id TEXT, drive_url TEXT,
     error_message TEXT, started_at TEXT NOT NULL, finished_at TEXT
-  )\`).run();
+  )`).run();
   const id=crypto.randomUUID(), startedAt=new Date().toISOString();
   await env.DB.prepare("INSERT INTO d1_backup_runs (id,status,origin,started_at) VALUES (?,?,?,?)")
     .bind(id,"INICIADO",origem,startedAt).run();
@@ -6205,11 +6205,11 @@ async function iniciarBackupD1(env, origem, ctx) {
 async function consultarBackupsD1(request,env){
   const denied=await validarAdministradorPrincipalRequisicao(request,env);
   if(denied)return denied;
-  await env.DB.prepare(\`CREATE TABLE IF NOT EXISTS d1_backup_runs (
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS d1_backup_runs (
     id TEXT PRIMARY KEY, status TEXT NOT NULL, origin TEXT NOT NULL,
     file_name TEXT, size_bytes INTEGER, drive_file_id TEXT, drive_url TEXT,
     error_message TEXT, started_at TEXT NOT NULL, finished_at TEXT
-  )\`).run();
+  )`).run();
   const rows=await env.DB.prepare("SELECT id,status,origin,file_name,size_bytes,drive_url,error_message,started_at,finished_at FROM d1_backup_runs ORDER BY started_at DESC LIMIT 10").all();
   return resposta({sucesso:true,dados:{backups:rows.results||[]}});
 }
