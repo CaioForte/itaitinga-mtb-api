@@ -3219,6 +3219,9 @@ case "getChecklistAttachmentWorker": {
   return resposta_(true, obterAnexoChecklistWorker_(body));
 }
 
+case "saveD1BackupWorker":
+  return resposta_(true, salvarBackupD1Worker_(body));
+
 case "uploadKitPickupPhotoWorker": {
   const esperado = PropertiesService.getScriptProperties().getProperty("CLOUDFLARE_UPLOAD_SECRET");
   if (!esperado || String(body.internalSecret || "") !== esperado) throw new Error("Solicitação interna não autorizada.");
@@ -3565,6 +3568,36 @@ case 'alterarStatusLote':
   }
 }
 
+
+
+function salvarBackupD1Worker_(body) {
+  const secret=PropertiesService.getScriptProperties().getProperty("CLOUDFLARE_UPLOAD_SECRET");
+  if(!secret||String(body.internalSecret||"")!==secret) throw new Error("Solicitação interna não autorizada.");
+  const name=String(body.fileName||"").trim(), sql=String(body.sql||"");
+  const size=Utilities.newBlob(sql).getBytes().length;
+  if(!/^itaitinga-mtb-d1-\d{8}T\d{6}Z\.sql$/.test(name)) throw new Error("Nome de backup inválido.");
+  if(size<100||size>30*1024*1024||!/CREATE TABLE/i.test(sql)) throw new Error("Conteúdo SQL inválido ou acima do limite permitido.");
+  const props=PropertiesService.getScriptProperties();
+  let folderId=props.getProperty("D1_BACKUP_FOLDER_ID"), folder;
+  if(folderId) folder=DriveApp.getFolderById(folderId);
+  else { folder=DriveApp.createFolder("Itaitinga MTB Race - Backups D1"); props.setProperty("D1_BACKUP_FOLDER_ID",folder.getId()); }
+  const file=folder.createFile(Utilities.newBlob(sql,"application/sql",name));
+  if(file.getSize()!==size){file.setTrashed(true);throw new Error("Tamanho do arquivo no Drive não confere.");}
+  const removed=aplicarRetencaoBackupsD1_(folder);
+  return {fileId:file.getId(),name:file.getName(),sizeBytes:file.getSize(),url:file.getUrl(),removed};
+}
+function aplicarRetencaoBackupsD1_(folder) {
+  const now=Date.now(), items=[], it=folder.getFiles();
+  while(it.hasNext()){const f=it.next();if(/^itaitinga-mtb-d1-\d{8}T\d{6}Z\.sql$/.test(f.getName()))items.push({file:f,time:f.getDateCreated().getTime()});}
+  items.sort((a,b)=>b.time-a.time);
+  const d30=30*86400000,d84=84*86400000,weeks=new Set();let removed=0;
+  items.forEach(item=>{
+    const age=now-item.time;let keep=age<=d30;
+    if(!keep&&age<=d84){const week=Utilities.formatDate(new Date(item.time),"UTC","YYYY-'W'ww");if(!weeks.has(week)){weeks.add(week);keep=true;}}
+    if(!keep){item.file.setTrashed(true);removed++;}
+  });
+  return removed;
+}
 
 function obterConfiguracaoSitePublica_() {
 
