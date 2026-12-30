@@ -542,6 +542,18 @@ function obterPeriodoInscricoes(evento, agora = Date.now()) {
   };
 }
 
+
+async function verificarVagasEsgotadas(env, evento, categoriaId) {
+  const limites = await env.DB.prepare("SELECT e.max_registrations AS limite_evento,c.max_registrations AS limite_categoria FROM events e LEFT JOIN categories c ON c.id=? AND c.event_id=e.id WHERE e.id=? LIMIT 1").bind(categoriaId || "", evento).first();
+  if (!limites) return false;
+  const ocupacaoEvento = await env.DB.prepare("SELECT (SELECT COUNT(*) FROM registrations WHERE event_id=? AND pair_id IS NULL AND UPPER(COALESCE(payment_status,''))='PAGO' AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) + (SELECT COUNT(DISTINCT pair_id)*2 FROM registrations WHERE event_id=? AND pair_id IS NOT NULL AND UPPER(COALESCE(payment_status,''))='PAGO' AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) AS total").bind(evento,evento).first();
+  if (limites.limite_evento != null && Number(ocupacaoEvento?.total || 0) >= Number(limites.limite_evento)) return true;
+  if (categoriaId && limites.limite_categoria != null) {
+    const ocupacaoCategoria = await env.DB.prepare("SELECT (SELECT COUNT(*) FROM registrations WHERE event_id=? AND category_id=? AND pair_id IS NULL AND UPPER(COALESCE(payment_status,''))='PAGO' AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) + (SELECT COUNT(DISTINCT pair_id)*2 FROM registrations WHERE event_id=? AND category_id=? AND pair_id IS NOT NULL AND UPPER(COALESCE(payment_status,''))='PAGO' AND UPPER(COALESCE(registration_status,'')) NOT IN ('CANCELADO','CANCELADA')) AS total").bind(evento,categoriaId,evento,categoriaId).first();
+    if (Number(ocupacaoCategoria?.total || 0) >= Number(limites.limite_categoria)) return true;
+  }
+  return false;
+}
 async function gerenciarEventos(request, env) {
   await garantirLimitesInscricoesSchema(env);
   const body = await request.json().catch(() => ({}));
@@ -2911,9 +2923,10 @@ async function escolherPagamentoDuplaPublico(request, env) {
     if(!eventoPeriodo)return resposta({sucesso:false,mensagem:"Evento não encontrado ou inativo."},404);
     const periodo=obterPeriodoInscricoes(eventoPeriodo);
     if(!periodo.aberto)return resposta({sucesso:false,mensagem:periodo.aguardandoAbertura?"As inscrições ainda não foram abertas.":"O período de inscrições foi encerrado. Não é possível iniciar um pagamento."},403);
-    const atleta1=await env.DB.prepare("SELECT id,registration_number,event_id,name,email,phone,amount_cents,payment_status,checkout_url,order_nsu,pair_id,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
+    const atleta1=await env.DB.prepare("SELECT id,registration_number,event_id,name,email,phone,category_id,amount_cents,payment_status,checkout_url,order_nsu,pair_id,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
     if(!atleta1||!(await validarCodigoAcessoRegistro(atleta1,codigoAcesso))||!atleta1.pair_id||!String(atleta1.registration_number||"").endsWith("-1"))
       return resposta({sucesso:false,mensagem:"Não foi localizada a inscrição do Atleta 1 desta dupla."},404);
+    if(await verificarVagasEsgotadas(env,evento,atleta1.category_id)) return resposta({sucesso:false,mensagem:"As vagas deste evento ou categoria foram preenchidas. O pagamento não está mais disponível."},403);
     const grupo=await env.DB.prepare("SELECT id,registration_number,event_id,name,email,phone,amount_cents,payment_status,checkout_url,order_nsu,pair_id FROM registrations WHERE event_id=? AND pair_id=? ORDER BY registration_number").bind(evento,atleta1.pair_id).all();
     const atletas=grupo.results||[];
     const atleta2=atletas.find(x=>String(x.registration_number||"").endsWith("-2"));
@@ -5847,8 +5860,9 @@ async function consultarInscricaoPublica(request, env) {
     if(!/^\d{11}$/.test(cpf)||!validarCpfWorker(cpf))return resposta({sucesso:false,mensagem:"Informe um CPF válido."},400);
     const eventoPeriodo=await env.DB.prepare("SELECT start_date,registration_end_date FROM events WHERE id=? LIMIT 1").bind(evento).first();
     const periodo=obterPeriodoInscricoes(eventoPeriodo);
-    const atleta=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
+    const atleta=await env.DB.prepare("SELECT id,registration_number,plate_number,name,email,phone,birth_date,sex,state,city,pcd,team,category_id,category_name,payment_status,registration_status,amount_cents,pair_id,checkout_url,order_nsu,access_token_hash FROM registrations WHERE event_id=? AND cpf_normalized=? LIMIT 1").bind(evento,cpf).first();
     if(!atleta)return resposta({sucesso:false,mensagem:"Não localizamos uma inscrição com este CPF."},404);
+    const vagasEsgotadas=await verificarVagasEsgotadas(env,evento,atleta.category_id);
     const categoria=await env.DB.prepare("SELECT c.required_documents,c.is_local,r.name AS route_name FROM categories c LEFT JOIN routes r ON r.id=c.route_id AND r.event_id=c.event_id WHERE c.event_id=? AND lower(c.name)=lower(?) LIMIT 1").bind(evento,atleta.category_name).first();
     let parceiroPagoSemCodigo=false;
     if(!codigoAcesso && atleta.pair_id && String(atleta.registration_number||"").endsWith("-2")){
@@ -5890,10 +5904,11 @@ async function consultarInscricaoPublica(request, env) {
       let checkoutBasico = String(atleta.payment_status||"").trim().toUpperCase()==="PENDENTE"
         && Number(atleta.amount_cents||0)>0
         && periodo.aberto
+        && !vagasEsgotadas
         && checkoutHostValido
           ? checkoutExistente
           : "";
-      if(!atleta.pair_id&&String(atleta.payment_status||"").trim().toUpperCase()==="PENDENTE"&&Number(atleta.amount_cents||0)>0&&periodo.aberto&&!checkoutBasico){
+      if(!atleta.pair_id&&String(atleta.payment_status||"").trim().toUpperCase()==="PENDENTE"&&Number(atleta.amount_cents||0)>0&&periodo.aberto&&!vagasEsgotadas&&!checkoutBasico){
         try{
           // A consulta básica por CPF pode recuperar somente o link de pagamento
           // da inscrição individual, sem liberar dados cadastrais protegidos.
@@ -5930,7 +5945,7 @@ async function consultarInscricaoPublica(request, env) {
         autenticacaoNecessaria:true,dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",percurso:categoria?.route_name||"",
         pagamento:pagamentoResumo,statusInscricao:atleta.pair_id?"PENDENTE":(atleta.registration_status||""),
         numeroInscricao:atleta.registration_number||"",numeroPlaca:atleta.plate_number==null?"":String(atleta.plate_number),
-        checkoutUrl:checkoutBasico,periodoInscricaoAberto:periodo.aberto,documentosRevisao,
+        checkoutUrl:checkoutBasico,periodoInscricaoAberto:periodo.aberto,vagasEsgotadas,documentosRevisao,
         mensagem:"Consulta realizada pelo CPF."
       }});
     }
@@ -5947,7 +5962,7 @@ async function consultarInscricaoPublica(request, env) {
     const pagamentoIndividual=Boolean(registroAtleta2&&Number(registroAtleta2.amount_cents||0)>0);
     const duplaCompleta=Boolean(atleta.pair_id&&registros.length===2&&registros.every(x=>String(x.registration_status||"").toUpperCase()==="CONFIRMADO"));
     const pagamentoAtleta1Confirmado=String(principal.payment_status||"").toUpperCase()==="PAGO";
-    if(isAtleta2&&pagamentoAtleta1Confirmado&&pagamentoIndividual&&String(atleta.payment_status||"").toUpperCase()!=="PAGO"&&periodo.aberto&&!atleta.checkout_url){
+    if(isAtleta2&&pagamentoAtleta1Confirmado&&pagamentoIndividual&&String(atleta.payment_status||"").toUpperCase()!=="PAGO"&&periodo.aberto&&!vagasEsgotadas&&!atleta.checkout_url){
       try{
         const checkout=await criarCheckoutInfinitePayWorker(env,{
           numero:String(atleta.registration_number).split("-")[0],ref:atleta.id,orderSuffix:"A2",
@@ -5962,7 +5977,7 @@ async function consultarInscricaoPublica(request, env) {
         return resposta({sucesso:false,mensagem:checkoutError?.message||"Não foi possível gerar o checkout do Atleta 2."},502);
       }
     }
-    if(!atleta.pair_id&&String(atleta.payment_status||"").toUpperCase()==="PENDENTE"&&Number(atleta.amount_cents||0)>0&&periodo.aberto&&!String(atleta.checkout_url||"").trim()){
+    if(!atleta.pair_id&&String(atleta.payment_status||"").toUpperCase()==="PENDENTE"&&Number(atleta.amount_cents||0)>0&&periodo.aberto&&!vagasEsgotadas&&!String(atleta.checkout_url||"").trim()){
       try{
         // Na consulta autenticada por CPF + código, permite recuperar um checkout
         // que não foi criado ou salvo na tentativa inicial de inscrição.
@@ -6001,8 +6016,8 @@ async function consultarInscricaoPublica(request, env) {
     return resposta({sucesso:true,dados:{
       dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",percurso:categoria?.route_name||"",pagamento:atleta.payment_status||"",
       statusInscricao:atleta.pair_id?(duplaCompleta?"CONFIRMADO":"PENDENTE"):(atleta.registration_status||""),duplaCompleta,
-      checkoutUrl:periodo.aberto&&String(checkoutAtleta.checkout_url||"").startsWith("https://checkout.infinitepay.io/")?checkoutAtleta.checkout_url:"",
-      periodoInscricaoAberto:periodo.aberto,inscricoesEncerradas:periodo.encerrado,
+      checkoutUrl:periodo.aberto&&!vagasEsgotadas&&String(checkoutAtleta.checkout_url||"").startsWith("https://checkout.infinitepay.io/")?checkoutAtleta.checkout_url:"",
+      periodoInscricaoAberto:periodo.aberto,inscricoesEncerradas:periodo.encerrado,vagasEsgotadas,
       atletaConsultadoNumero:atleta.registration_number,isAtleta2,cadastroCompleto,
       // O formulário do Atleta 2 depende da conclusão dos dados cadastrais,
       // não da situação financeira da dupla. Pagamento e cadastro são etapas distintas.
