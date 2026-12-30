@@ -6176,6 +6176,39 @@ async function reenviarDocumentoRecusadoPublico(request, env) {
   }catch(error){console.error('ERRO AO RECEBER REENVIO DE DOCUMENTO:',error?.message||String(error));return resposta({sucesso:false,mensagem:error?.message||'Não foi possível reenviar o documento.'},502);}
 }
 
+
+async function executarBackupD1NoDrive(env, origem = "automatico") {
+ const accountId=String(env.CLOUDFLARE_ACCOUNT_ID||"").trim(), databaseId=String(env.D1_DATABASE_ID||"").trim();
+ const apiToken=String(env.CLOUDFLARE_API_TOKEN||"").trim(), gasUrl=String(env.GAS_WEBAPP_URL||"").trim(), gasSecret=String(env.GAS_UPLOAD_SECRET||"").trim();
+ if(!accountId||!databaseId||!apiToken||!gasUrl||!gasSecret) throw new Error("Backup não configurado: configure CLOUDFLARE_ACCOUNT_ID, D1_DATABASE_ID, CLOUDFLARE_API_TOKEN, GAS_WEBAPP_URL e GAS_UPLOAD_SECRET.");
+ const endpoint="https://api.cloudflare.com/client/v4/accounts/"+encodeURIComponent(accountId)+"/d1/database/"+encodeURIComponent(databaseId)+"/export";
+ const headers={"Authorization":"Bearer "+apiToken,"Content-Type":"application/json"};
+ let response=await fetch(endpoint,{method:"POST",headers,body:JSON.stringify({output_format:"polling",dump_options:{compatibility:"d1"}})});
+ let payload=await response.json().catch(()=>({}));
+ if(!response.ok||!payload.success||!payload.result) throw new Error("Cloudflare não iniciou exportação D1: "+JSON.stringify(payload.errors||payload));
+ let bookmark=payload.result.at_bookmark||"", result=payload.result, deadline=Date.now()+9*60*1000;
+ while(result.status!=="complete"&&result.status!=="error"){
+  if(Date.now()>=deadline) throw new Error("Exportação D1 excedeu o limite de espera; nenhum arquivo foi enviado ao Drive.");
+  await new Promise(resolve=>setTimeout(resolve,1500));
+  response=await fetch(endpoint,{method:"POST",headers,body:JSON.stringify({output_format:"polling",current_bookmark:bookmark,dump_options:{compatibility:"d1"}})});
+  payload=await response.json().catch(()=>({}));
+  if(!response.ok||!payload.success||!payload.result) throw new Error("Falha ao consultar exportação D1: "+JSON.stringify(payload.errors||payload));
+  result=payload.result; bookmark=result.at_bookmark||bookmark;
+ }
+ if(result.status!=="complete"||!result.result?.signed_url) throw new Error("Exportação D1 falhou: "+String(result.error||"erro não informado"));
+ const download=await fetch(result.result.signed_url);
+ if(!download.ok) throw new Error("Falha ao baixar SQL exportado (HTTP "+download.status+").");
+ const sql=await download.text(), bytes=new TextEncoder().encode(sql).length;
+ if(bytes<100||!/CREATE TABLE/i.test(sql)) throw new Error("SQL exportado vazio ou sem estrutura de tabelas.");
+ if(bytes>30*1024*1024) throw new Error("Backup maior que 30 MB. Envio interrompido para evitar arquivo incompleto.");
+ const now=new Date(), fileName="itaitinga-mtb-d1-"+now.toISOString().replace(/[-:]/g,"").replace(/\.\d{3}Z$/,"Z")+".sql";
+ const upload=await fetch(gasUrl,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify({action:"saveD1BackupWorker",internalSecret:gasSecret,fileName,sql,source:origem,generatedAt:now.toISOString(),sizeBytes:bytes}),redirect:"follow"});
+ const saved=await upload.json().catch(()=>({}));
+ if(!upload.ok||!saved.sucesso||!saved.dados?.fileId) throw new Error("Google Drive não confirmou o armazenamento: "+String(saved.mensagem||"resposta inválida"));
+ console.log("BACKUP D1 CONCLUÍDO",JSON.stringify({origem,fileName,bytes,fileId:saved.dados.fileId}));
+ return {fileName,sizeBytes:bytes,driveFileId:saved.dados.fileId,driveUrl:saved.dados.url||""};
+}
+
 export default {
 
   async fetch(request, env) {
@@ -6333,6 +6366,18 @@ export default {
         const inscritosGeral = Number(ocupacaoGeral?.total || 0);
         const limiteGeralAtual = eventoAtivo.max_registrations == null ? null : Number(eventoAtivo.max_registrations);
         return resposta({ sucesso: true, dados: { evento, eventDate: eventoAtivo.event_date || null, registrationLimit: limiteGeralAtual, registeredCount: inscritosGeral, availableSlots: limiteGeralAtual == null ? null : Math.max(0, limiteGeralAtual - inscritosGeral), full: limiteGeralAtual != null && inscritosGeral >= limiteGeralAtual, categorias } });
+      }
+
+      if (url.pathname === "/admin/database-backup" && request.method === "POST") {
+        const denied = await validarAdministradorPrincipalRequisicao(request, env);
+        if (denied) return denied;
+        try {
+          const backup = await executarBackupD1NoDrive(env, "manual");
+          return resposta({ sucesso: true, mensagem: "Backup completo salvo no Google Drive.", dados: backup });
+        } catch (error) {
+          console.error("ERRO NO BACKUP MANUAL D1:", error?.message || String(error));
+          return resposta({ sucesso: false, mensagem: error?.message || "Não foi possível concluir o backup." }, 502);
+        }
       }
 
       if (url.pathname === "/health" && request.method === "GET") {
@@ -6659,6 +6704,11 @@ export default {
       })();
 
     return aplicarCors(response);
-  }
+  },
 
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(executarBackupD1NoDrive(env, "automatico").catch(error => {
+      console.error("FALHA NO BACKUP AUTOMÁTICO D1:", error?.message || String(error));
+    }));
+  }
 };
