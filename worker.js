@@ -5849,7 +5849,7 @@ async function verificarLimiteConsultaCpf(request, env) {
         VALUES (?, ?, ?, ?, ?, ?)
       `).bind(
         ip, ipHash, "/public/registration-lookup",
-        Number(limite.request_count || 5) + 1, agora, Number(limite.blocked_until)
+        Number(limite.request_count || 6), agora, Number(limite.blocked_until)
       ).run();
       await env.DB.prepare("DELETE FROM security_block_logs WHERE blocked_at < ?")
         .bind(agora - 180 * 24 * 60 * 60 * 1000).run();
