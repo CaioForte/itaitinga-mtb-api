@@ -5945,7 +5945,7 @@ async function consultarInscricaoPublica(request, env) {
         autenticacaoNecessaria:true,dupla:Boolean(atleta.pair_id),categoria:atleta.category_name||"",percurso:categoria?.route_name||"",
         pagamento:pagamentoResumo,statusInscricao:atleta.pair_id?"PENDENTE":(atleta.registration_status||""),
         numeroInscricao:atleta.registration_number||"",numeroPlaca:atleta.plate_number==null?"":String(atleta.plate_number),
-        checkoutUrl:checkoutBasico,periodoInscricaoAberto:periodo.aberto,vagasEsgotadas,documentosRevisao,
+        checkoutUrl:checkoutBasico,periodoInscricaoAberto:periodo.aberto,inscricoesEncerradas:periodo.encerrado,vagasEsgotadas,documentosRevisao,
         mensagem:"Consulta realizada pelo CPF."
       }});
     }
