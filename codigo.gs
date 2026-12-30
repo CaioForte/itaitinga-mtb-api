@@ -3574,7 +3574,7 @@ function salvarBackupD1Worker_(body) {
   const secret=PropertiesService.getScriptProperties().getProperty("CLOUDFLARE_UPLOAD_SECRET");
   if(!secret||String(body.internalSecret||"")!==secret) throw new Error("Solicitação interna não autorizada.");
   const name=String(body.fileName||"").trim(), sql=String(body.sql||"");
-  const size=Utilities.newBlob(sql).getBytes().length;
+  const size=Utilities.newBlob(sql,"application/sql","backup.sql").getBytes().length;
   if(!/^itaitinga-mtb-d1-\d{8}T\d{6}Z\.sql$/.test(name)) throw new Error("Nome de backup inválido.");
   if(size<100||size>30*1024*1024||!/CREATE TABLE/i.test(sql)) throw new Error("Conteúdo SQL inválido ou acima do limite permitido.");
   const props=PropertiesService.getScriptProperties();
