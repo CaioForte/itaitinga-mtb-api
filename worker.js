@@ -5829,6 +5829,32 @@ async function verificarLimiteConsultaCpf(request, env) {
     ).first();
 
     if (Number(limite?.blocked_until || 0) > agora) {
+      // Registra uma única ocorrência por bloqueio. Tentativas durante o bloqueio
+      // reutilizam o mesmo blocked_until e são ignoradas pela chave UNIQUE.
+      await env.DB.prepare(`
+        CREATE TABLE IF NOT EXISTS security_block_logs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ip_address TEXT NOT NULL,
+          ip_hash TEXT NOT NULL,
+          route_key TEXT NOT NULL,
+          request_count INTEGER NOT NULL,
+          blocked_at INTEGER NOT NULL,
+          blocked_until INTEGER NOT NULL,
+          UNIQUE (ip_hash, route_key, blocked_until)
+        )
+      `).run();
+      await env.DB.prepare(`
+        INSERT OR IGNORE INTO security_block_logs
+          (ip_address, ip_hash, route_key, request_count, blocked_at, blocked_until)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).bind(
+        ip, ipHash, "/public/registration-lookup",
+        Number(limite.request_count || 5) + 1, agora, Number(limite.blocked_until)
+      ).run();
+      if (agora % 3600000 < 1000) {
+        await env.DB.prepare("DELETE FROM security_block_logs WHERE blocked_at < ?")
+          .bind(agora - 180 * 24 * 60 * 60 * 1000).run();
+      }
       const segundos = Math.max(1, Math.ceil((Number(limite.blocked_until) - agora) / 1000));
       return resposta({
         sucesso: false,
@@ -5848,6 +5874,79 @@ async function verificarLimiteConsultaCpf(request, env) {
   } catch (erro) {
     console.error("ERRO AO APLICAR LIMITE DE CONSULTA POR CPF:", erro?.message || String(erro));
     return resposta({ sucesso: false, mensagem: "Não foi possível realizar a consulta agora. Tente novamente em instantes." }, 503);
+  }
+}
+
+async function consultarRelatorioBloqueiosSeguranca(request, env) {
+  const body = await request.json().catch(() => ({}));
+  const admin = await validarSessao(body.token, env);
+  if (!admin) return resposta({ sucesso: false, mensagem: "Sessão inválida ou expirada." }, 401);
+  if (Number(admin.is_superadmin || 0) !== 1) {
+    return resposta({ sucesso: false, mensagem: "Acesso permitido somente ao administrador principal." }, 403);
+  }
+
+  try {
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS security_block_logs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ip_address TEXT NOT NULL,
+        ip_hash TEXT NOT NULL,
+        route_key TEXT NOT NULL,
+        request_count INTEGER NOT NULL,
+        blocked_at INTEGER NOT NULL,
+        blocked_until INTEGER NOT NULL,
+        UNIQUE (ip_hash, route_key, blocked_until)
+      )
+    `).run();
+
+    const hojePartes = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Fortaleza", year: "numeric", month: "2-digit", day: "2-digit"
+    }).formatToParts(new Date());
+    const hoje = `${hojePartes.find(p => p.type === "year").value}-${hojePartes.find(p => p.type === "month").value}-${hojePartes.find(p => p.type === "day").value}`;
+    const inicioPadrao = new Date(Date.now() - 29 * 86400000).toLocaleDateString("en-CA", { timeZone: "America/Fortaleza" });
+    const inicio = String(body.inicio || inicioPadrao);
+    const fim = String(body.fim || hoje);
+    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(inicio) || !/^\\d{4}-\\d{2}-\\d{2}$/.test(fim) || inicio > fim) {
+      return resposta({ sucesso: false, mensagem: "Informe um período válido para o relatório." }, 400);
+    }
+    const de = Date.parse(`${inicio}T00:00:00-03:00`);
+    const ate = Date.parse(`${fim}T23:59:59.999-03:00`);
+
+    const [total, ips, ocorrencias] = await Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS total FROM security_block_logs WHERE blocked_at BETWEEN ? AND ?")
+        .bind(de, ate).first(),
+      env.DB.prepare(`
+        SELECT ip_address AS ip, COUNT(*) AS total_bloqueios,
+               MIN(blocked_at) AS primeiro_bloqueio, MAX(blocked_at) AS ultimo_bloqueio
+        FROM security_block_logs
+        WHERE blocked_at BETWEEN ? AND ?
+        GROUP BY ip_hash, ip_address
+        ORDER BY total_bloqueios DESC, ultimo_bloqueio DESC
+        LIMIT 100
+      `).bind(de, ate).all(),
+      env.DB.prepare(`
+        SELECT id, ip_address AS ip, route_key AS rota, request_count AS tentativas,
+               blocked_at AS bloqueado_em, blocked_until AS bloqueado_ate
+        FROM security_block_logs
+        WHERE blocked_at BETWEEN ? AND ?
+        ORDER BY blocked_at DESC
+        LIMIT 500
+      `).bind(de, ate).all()
+    ]);
+
+    return resposta({
+      sucesso: true,
+      dados: {
+        inicio, fim,
+        totalBloqueios: Number(total?.total || 0),
+        ipsBloqueados: (ips.results || []).length,
+        porIp: ips.results || [],
+        ocorrencias: ocorrencias.results || []
+      }
+    });
+  } catch (erro) {
+    console.error("ERRO AO CONSULTAR HISTÓRICO DE BLOQUEIOS:", erro?.message || String(erro));
+    return resposta({ sucesso: false, mensagem: "Não foi possível carregar o relatório de bloqueios." }, 500);
   }
 }
 
@@ -6418,6 +6517,10 @@ export default {
         const inscritosGeral = Number(ocupacaoGeral?.total || 0);
         const limiteGeralAtual = eventoAtivo.max_registrations == null ? null : Number(eventoAtivo.max_registrations);
         return resposta({ sucesso: true, dados: { evento, eventDate: eventoAtivo.event_date || null, registrationLimit: limiteGeralAtual, registeredCount: inscritosGeral, availableSlots: limiteGeralAtual == null ? null : Math.max(0, limiteGeralAtual - inscritosGeral), full: limiteGeralAtual != null && inscritosGeral >= limiteGeralAtual, categorias } });
+      }
+
+      if (url.pathname === "/admin/security-blocks" && request.method === "POST") {
+        return await consultarRelatorioBloqueiosSeguranca(request, env);
       }
 
       if (url.pathname === "/admin/database-backup" && request.method === "POST") {
