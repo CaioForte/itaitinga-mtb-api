@@ -6177,6 +6177,43 @@ async function reenviarDocumentoRecusadoPublico(request, env) {
 }
 
 
+
+async function iniciarBackupD1(env, origem, ctx) {
+  await env.DB.prepare(\`CREATE TABLE IF NOT EXISTS d1_backup_runs (
+    id TEXT PRIMARY KEY, status TEXT NOT NULL, origin TEXT NOT NULL,
+    file_name TEXT, size_bytes INTEGER, drive_file_id TEXT, drive_url TEXT,
+    error_message TEXT, started_at TEXT NOT NULL, finished_at TEXT
+  )\`).run();
+  const id=crypto.randomUUID(), startedAt=new Date().toISOString();
+  await env.DB.prepare("INSERT INTO d1_backup_runs (id,status,origin,started_at) VALUES (?,?,?,?)")
+    .bind(id,"INICIADO",origem,startedAt).run();
+  ctx.waitUntil((async()=>{
+    try{
+      const result=await executarBackupD1NoDrive(env,origem);
+      await env.DB.prepare("UPDATE d1_backup_runs SET status='SUCESSO',file_name=?,size_bytes=?,drive_file_id=?,drive_url=?,finished_at=? WHERE id=?")
+        .bind(result.fileName,result.sizeBytes,result.driveFileId,result.driveUrl,new Date().toISOString(),id).run();
+    }catch(error){
+      const message=String(error?.message||error).slice(0,1500);
+      console.error("FALHA NO BACKUP D1",id,message);
+      await env.DB.prepare("UPDATE d1_backup_runs SET status='FALHA',error_message=?,finished_at=? WHERE id=?")
+        .bind(message,new Date().toISOString(),id).run().catch(dbError=>console.error("Falha ao registrar erro do backup",dbError?.message||String(dbError)));
+    }
+  })());
+  return {id,status:"INICIADO",startedAt};
+}
+
+async function consultarBackupsD1(request,env){
+  const denied=await validarAdministradorPrincipalRequisicao(request,env);
+  if(denied)return denied;
+  await env.DB.prepare(\`CREATE TABLE IF NOT EXISTS d1_backup_runs (
+    id TEXT PRIMARY KEY, status TEXT NOT NULL, origin TEXT NOT NULL,
+    file_name TEXT, size_bytes INTEGER, drive_file_id TEXT, drive_url TEXT,
+    error_message TEXT, started_at TEXT NOT NULL, finished_at TEXT
+  )\`).run();
+  const rows=await env.DB.prepare("SELECT id,status,origin,file_name,size_bytes,drive_url,error_message,started_at,finished_at FROM d1_backup_runs ORDER BY started_at DESC LIMIT 10").all();
+  return resposta({sucesso:true,dados:{backups:rows.results||[]}});
+}
+
 async function executarBackupD1NoDrive(env, origem = "automatico") {
  const accountId=String(env.CLOUDFLARE_ACCOUNT_ID||"").trim(), databaseId=String(env.D1_DATABASE_ID||"").trim();
  const apiToken=String(env.CLOUDFLARE_API_TOKEN||"").trim(), gasUrl=String(env.GAS_WEBAPP_URL||"").trim(), gasSecret=String(env.GAS_UPLOAD_SECRET||"").trim();
@@ -6211,7 +6248,7 @@ async function executarBackupD1NoDrive(env, origem = "automatico") {
 
 export default {
 
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const origin = request.headers.get("Origin");
     const aplicarCors = (response) => {
       const headers = new Headers(response.headers);
@@ -6371,13 +6408,12 @@ export default {
       if (url.pathname === "/admin/database-backup" && request.method === "POST") {
         const denied = await validarAdministradorPrincipalRequisicao(request, env);
         if (denied) return denied;
-        try {
-          const backup = await executarBackupD1NoDrive(env, "manual");
-          return resposta({ sucesso: true, mensagem: "Backup completo salvo no Google Drive.", dados: backup });
-        } catch (error) {
-          console.error("ERRO NO BACKUP MANUAL D1:", error?.message || String(error));
-          return resposta({ sucesso: false, mensagem: error?.message || "Não foi possível concluir o backup." }, 502);
-        }
+        const job = await iniciarBackupD1(env, "manual", ctx);
+        return resposta({ sucesso: true, mensagem: "Backup iniciado. Você pode acompanhar o resultado nesta tela.", dados: job }, 202);
+      }
+
+      if (url.pathname === "/admin/database-backup/status" && request.method === "POST") {
+        return await consultarBackupsD1(request, env);
       }
 
       if (url.pathname === "/health" && request.method === "GET") {
@@ -6707,8 +6743,10 @@ export default {
   },
 
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(executarBackupD1NoDrive(env, "automatico").catch(error => {
-      console.error("FALHA NO BACKUP AUTOMÁTICO D1:", error?.message || String(error));
-    }));
+    try {
+      await iniciarBackupD1(env, "automatico", ctx);
+    } catch (error) {
+      console.error("NÃO FOI POSSÍVEL INICIAR BACKUP AUTOMÁTICO D1:", error?.message || String(error));
+    }
   }
 };
