@@ -5903,17 +5903,21 @@ async function consultarRelatorioBloqueiosSeguranca(request, env) {
       timeZone: "America/Fortaleza", year: "numeric", month: "2-digit", day: "2-digit"
     }).formatToParts(new Date());
     const hoje = `${hojePartes.find(p => p.type === "year").value}-${hojePartes.find(p => p.type === "month").value}-${hojePartes.find(p => p.type === "day").value}`;
-    const inicioPadrao = new Date(Date.now() - 29 * 86400000).toLocaleDateString("en-CA", { timeZone: "America/Fortaleza" });
+    const dataInicioPadrao = new Date(Date.now() - 29 * 86400000);
+    const partesInicio = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Fortaleza", year: "numeric", month: "2-digit", day: "2-digit"
+    }).formatToParts(dataInicioPadrao);
+    const inicioPadrao = `${partesInicio.find(p => p.type === "year").value}-${partesInicio.find(p => p.type === "month").value}-${partesInicio.find(p => p.type === "day").value}`;
     const inicio = String(body.inicio || inicioPadrao);
     const fim = String(body.fim || hoje);
-    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(inicio) || !/^\\d{4}-\\d{2}-\\d{2}$/.test(fim) || inicio > fim) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(inicio) || !/^\d{4}-\d{2}-\d{2}$/.test(fim) || inicio > fim) {
       return resposta({ sucesso: false, mensagem: "Informe um período válido para o relatório." }, 400);
     }
     const de = Date.parse(`${inicio}T00:00:00-03:00`);
     const ate = Date.parse(`${fim}T23:59:59.999-03:00`);
 
     const [total, ips, ocorrencias] = await Promise.all([
-      env.DB.prepare("SELECT COUNT(*) AS total FROM security_block_logs WHERE blocked_at BETWEEN ? AND ?")
+      env.DB.prepare("SELECT COUNT(*) AS total, COUNT(DISTINCT ip_hash) AS ips FROM security_block_logs WHERE blocked_at BETWEEN ? AND ?")
         .bind(de, ate).first(),
       env.DB.prepare(`
         SELECT ip_address AS ip, COUNT(*) AS total_bloqueios,
@@ -5939,7 +5943,7 @@ async function consultarRelatorioBloqueiosSeguranca(request, env) {
       dados: {
         inicio, fim,
         totalBloqueios: Number(total?.total || 0),
-        ipsBloqueados: (ips.results || []).length,
+        ipsBloqueados: Number(total?.ips || 0),
         porIp: ips.results || [],
         ocorrencias: ocorrencias.results || []
       }
