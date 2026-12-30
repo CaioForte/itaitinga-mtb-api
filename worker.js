@@ -6864,6 +6864,15 @@ export default {
 
   async scheduled(controller, env, ctx) {
     try {
+      await env.DB.prepare("DELETE FROM security_block_logs WHERE blocked_at < ?")
+        .bind(Date.now() - 180 * 24 * 60 * 60 * 1000).run();
+    } catch (error) {
+      // A tabela passa a existir quando o primeiro bloqueio é registrado.
+      if (!/no such table/i.test(String(error?.message || error))) {
+        console.error("NÃO FOI POSSÍVEL LIMPAR O HISTÓRICO DE BLOQUEIOS:", error?.message || String(error));
+      }
+    }
+    try {
       await iniciarBackupD1(env, "automatico", ctx);
     } catch (error) {
       console.error("NÃO FOI POSSÍVEL INICIAR BACKUP AUTOMÁTICO D1:", error?.message || String(error));
