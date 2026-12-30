@@ -5851,10 +5851,8 @@ async function verificarLimiteConsultaCpf(request, env) {
         ip, ipHash, "/public/registration-lookup",
         Number(limite.request_count || 5) + 1, agora, Number(limite.blocked_until)
       ).run();
-      if (agora % 3600000 < 1000) {
-        await env.DB.prepare("DELETE FROM security_block_logs WHERE blocked_at < ?")
-          .bind(agora - 180 * 24 * 60 * 60 * 1000).run();
-      }
+      await env.DB.prepare("DELETE FROM security_block_logs WHERE blocked_at < ?")
+        .bind(agora - 180 * 24 * 60 * 60 * 1000).run();
       const segundos = Math.max(1, Math.ceil((Number(limite.blocked_until) - agora) / 1000));
       return resposta({
         sucesso: false,
